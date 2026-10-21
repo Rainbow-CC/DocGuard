@@ -1,0 +1,27 @@
+{
+  "version": "dsh-offline-2026-10-21",
+  "routes": {
+    "technical-audit/content-reviewer": {
+      "default_backend": "dsh",
+      "backends": {
+        "dsh": {
+          "target_ref": "dsh/sdk",
+          "provider": "deepseek-official",
+          "model": "INTRANET_MODEL_NAME",
+          "profile": "sdk"
+        }
+      }
+    },
+    "technical-audit/structure-reviewer": {
+      "default_backend": "dsh",
+      "backends": {
+        "dsh": {
+          "target_ref": "dsh/sdk",
+          "provider": "deepseek-official",
+          "model": "INTRANET_MODEL_NAME",
+          "profile": "sdk"
+        }
+      }
+    }
+  }
+}

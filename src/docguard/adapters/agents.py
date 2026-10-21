@@ -53,6 +53,20 @@ def artifact_prompt(task: AuditTask, attempt: AuditAttempt, run: AgentRun) -> st
     # inside its cwd-confined private workspace.
     attempt_root = PurePosixPath(attempt.result_uri.removeprefix("file://")).parent
     execution_backend = run.execution_backend or task.agent_backend
+    visual_mode = attempt.visual_review_mode or "cached"
+    visual_instructions = {
+        "cached": "应用已完成 DOCX 提取、审计包构建和逐图视觉事实提取。",
+        "agent_direct": (
+            "应用已完成 DOCX 提取、审计包构建和 PNG 渲染，未执行独立视觉理解。"
+            "内容审核 Agent 必须按 audit-evidence.json 中的 candidate_images 及图件路径，"
+            "使用能够返回图片内容的读取工具直接查看原始渲染 PNG，并结合所属章节审核。"
+            "禁止读取或复用 vision-responses 中的历史视觉响应，也不要自行调用外部视觉 API。"
+            "仅列出路径、读取二进制文本或查看文件名不等于理解图片。"
+            "如果当前模型或工具不能读取图片，必须说明图片审核局限性，不得编造视觉事实。"
+            "结构格式审核 Agent 仍严格遵守自身 Skill 的文本审核范围，不读取图片。"
+        ),
+        "disabled": "应用已完成 DOCX 提取和审计包构建；本次任务未启用视觉审核。",
+    }
     return "\n".join(
         [
             "进行文档审核，必要信息如下：",
@@ -66,6 +80,14 @@ def artifact_prompt(task: AuditTask, attempt: AuditAttempt, run: AgentRun) -> st
             f"DOCGUARD_REVIEW_TYPE_VERSION={task.review_type.version}",
             f"DOCGUARD_CORE_CONTRACT_VERSION={task.review_type.core_contract_version}",
             f"DOCGUARD_VISUAL_POLICY={json.dumps(task.review_type.visual_policy, ensure_ascii=False)}",
+            f"DOCGUARD_VISUAL_REVIEW_MODE={visual_mode}",
+            *(
+                [f"DOCGUARD_DIRECT_IMAGE_DIR={PurePosixPath(run.workspace_path) / 'visual-inputs'}",
+                 "DSH 图片读取工具请使用此目录的同名 PNG；它们是原始渲染图的副本。只读这些文件。"]
+                if visual_mode == "agent_direct" and execution_backend is AgentBackend.DSH
+                and run.workspace_path and run.agent.skill_set_ref != "docx-tech-format-audit"
+                else []
+            ),
             f"INPUT_DOCX={document_path}",
             f"DOCGUARD_TASK_ID={task.task_id}",
             f"DOCGUARD_ATTEMPT_ID={attempt.attempt_id}",
@@ -73,7 +95,7 @@ def artifact_prompt(task: AuditTask, attempt: AuditAttempt, run: AgentRun) -> st
             f"DOCGUARD_RESULT_FILE={result_path}",
             f"DOCGUARD_EVIDENCE_DIR={attempt_root / 'evidence'}",
             f"DOCGUARD_WORK_DIR={attempt_root / 'work'}",
-            "应用已完成 DOCX 提取、审计包构建和逐图视觉事实提取。",
+            visual_instructions[visual_mode],
         ]
     )
 

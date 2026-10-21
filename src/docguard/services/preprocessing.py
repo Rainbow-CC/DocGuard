@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import logging
+import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path, PurePosixPath
 from typing import Protocol
 
-from docguard.domain.models import AuditAttempt, AuditTask
+from docguard.domain.models import AgentBackend, AuditAttempt, AuditTask
 from docguard.settings import Settings
 from docguard.services.vision import QwenVisionAdapter, VisionAdapter, VisionResponseCache
 
@@ -56,7 +57,9 @@ class DocxPreprocessor:
         self.command = command or settings.preprocess_command
         self.distribution = distribution or settings.wsl_distribution or ""
         self.write_root = Path(write_root or settings.result_write_root)
-        self.vision_adapter = vision_adapter or QwenVisionAdapter()
+        self.vision_adapter = vision_adapter or (
+            QwenVisionAdapter() if settings.qwen_api_key else None
+        )
         self.vision_cache = vision_cache or VisionResponseCache.from_environment()
 
     @classmethod
@@ -112,9 +115,29 @@ class DocxPreprocessor:
             )
         if task.review_type.visual_policy.get("enabled"):
             self._understand_images(task, attempt)
+        else:
+            attempt.visual_review_mode = "disabled"
         logger.info("preprocessing.completed task_id=%s attempt_id=%s", task.task_id, attempt.attempt_id)
 
     def _understand_images(self, task: AuditTask, attempt: AuditAttempt) -> None:
+        if self.vision_adapter is None:
+            attempt.visual_review_mode = "agent_direct"
+            # DSH image-reading tools are confined to the specialist's cwd.
+            # Stage originals there without copying any cached descriptions.
+            rendered = self.write_root / task.task_id / attempt.attempt_id / "work" / "extracted" / "rendered"
+            for run in attempt.agent_runs:
+                if (
+                    run.resolved_runtime_binding.backend is AgentBackend.DSH
+                    and run.workspace_path
+                    and run.agent.skill_set_ref != "docx-tech-format-audit"
+                ):
+                    destination = Path(run.workspace_path) / "visual-inputs"
+                    destination.mkdir(parents=True, exist_ok=True)
+                    for image in sorted(rendered.glob("*.png")):
+                        shutil.copyfile(image, destination / image.name)
+            logger.info("vision.agent_direct task_id=%s attempt_id=%s", task.task_id, attempt.attempt_id)
+            return
+        attempt.visual_review_mode = "cached"
         work = self.write_root / task.task_id / attempt.attempt_id / "work"
         prompt = (work / "vision-prompt.txt").read_text(encoding="utf-8")
         rendered = work / "extracted" / "rendered"

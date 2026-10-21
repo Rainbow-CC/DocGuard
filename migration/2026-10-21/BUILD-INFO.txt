@@ -1,0 +1,29 @@
+Package: DocGuard DSH-only offline deployment
+Package date: 2026-10-21 (Asia/Hong_Kong)
+Image tag: docguard:dsh-2026-10-21
+Image ID: sha256:37d81508346cbf2c9220fa5f9bb8d00a60d10db0353d93f1c6f5e281a5bf4d53
+Platform: linux/amd64
+Git base: 224b8f189b465a3183a4060c52bd12a4c68e4bb8
+Source: current working tree, including uncommitted direct-image review changes.
+DSH SDK/runtime: 0.1.2rc1
+Docker static binaries supplied by migration/: 29.1.3
+Compose binary supplied by migration/: 5.0.1
+
+Validation:
+- DSH SDK stdio initialization succeeded with network disabled.
+- Application startup and /healthz succeeded with network disabled.
+- Missing visual API key selects direct-image mode in the new code.
+- Direct-image/cache regression and related tests: 22 passed.
+- DSH-only Compose configuration, SQLite provisioning, service startup,
+  mounted DSH-only route configuration and /healthz passed using Docker Desktop Linux.
+- Compose and Docker static binaries executed successfully in Linux.
+- Saved image archive manifest contains exactly docguard:dsh-2026-10-21.
+
+Not validated:
+- Real model inference: intranet model endpoint/protocol/model ID not supplied.
+- Installation on the actual RHEL 8 host; OS prerequisites must be checked there.
+- Upstream publisher checksums for installer files: SHA256SUMS records local
+  package integrity, not independent publisher signature verification.
+
+No production state, credentials, external model weights or distribution RPM
+dependencies are included. Read README-内网部署.md before deployment.

@@ -8,7 +8,8 @@ from time import sleep
 
 import pytest
 
-from docguard.domain.models import AuditAttempt, CreateTaskRequest, InputDocument
+from docguard.domain.models import AgentBackend, AgentRun, AuditAttempt, CreateTaskRequest, InputDocument
+from docguard.adapters.agents import artifact_prompt
 from docguard.services.preprocessing import PreprocessingError, DocxPreprocessor
 from docguard.services.store import InMemoryTaskStore
 from docguard.services.tasks import AuditTaskService
@@ -142,3 +143,65 @@ def test_vision_batch_rejects_more_than_fifty_images_without_calls(
     with pytest.raises(PreprocessingError, match="maximum is 50"):
         preprocessor._understand_images(task, attempt)
     assert adapter.calls == 0
+
+
+def test_missing_vision_key_skips_cache_and_directs_agent_to_images(
+    monkeypatch, tmp_path, review_type_registry
+) -> None:
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "")
+    task = _task(review_type_registry)
+    attempt = AuditAttempt(
+        input_manifest_uri="file:///results/input.json",
+        result_uri="file:///results/findings.json",
+        input_sha256=task.document.content_sha256,
+    )
+    _vision_work(tmp_path, task, attempt, 51)
+    raw_dir = tmp_path / task.task_id / attempt.attempt_id / "work" / "vision-responses"
+    raw_dir.mkdir()
+    stale = raw_dir / "image-0.raw.txt"
+    stale.write_text("old cached description", encoding="utf-8")
+    workspace = tmp_path / "agent-workspace"
+    run = AgentRun(
+        agent=task.review_type.agents[0], result_uri="file:///results/content.findings.json",
+        execution_backend=AgentBackend.DSH, workspace_path=str(workspace),
+    )
+    attempt.agent_runs.append(run)
+
+    def forbidden_cache(*args, **kwargs):
+        pytest.fail("Direct-image mode must not access the visual-response cache")
+
+    monkeypatch.setattr(VisionResponseCache, "get_or_create", forbidden_cache)
+    preprocessor = DocxPreprocessor("/skill", "/results", write_root=tmp_path)
+    preprocessor._understand_images(task, attempt)
+
+    assert attempt.visual_review_mode == "agent_direct"
+    assert list(raw_dir.iterdir()) == [stale]
+    assert stale.read_text(encoding="utf-8") == "old cached description"
+    assert len(list((workspace / "visual-inputs").glob("*.png"))) == 51
+    assert (workspace / "visual-inputs" / "image-0.png").read_bytes() == b"image-0"
+    assert not list(workspace.rglob("*.raw.txt"))
+    restored = AuditAttempt.model_validate_json(attempt.model_dump_json())
+    prompt = artifact_prompt(task, restored, run)
+    assert "DOCGUARD_VISUAL_REVIEW_MODE=agent_direct" in prompt
+    assert "直接查看原始渲染 PNG" in prompt
+    assert "禁止读取或复用 vision-responses" in prompt
+    assert "DOCGUARD_DIRECT_IMAGE_DIR=" in prompt
+    assert "逐图视觉事实提取。" not in prompt
+
+
+def test_configured_vision_key_preserves_cached_mode(monkeypatch, tmp_path, provision_database, review_type_registry):
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "configured-test-key")
+    task = _task(review_type_registry)
+    attempt = AuditAttempt(input_manifest_uri="pending", result_uri="pending", input_sha256="a" * 64)
+    _vision_work(tmp_path, task, attempt, 1)
+    database = tmp_path / "cache.sqlite3"
+    provision_database(database)
+    adapter = CountingVisionAdapter()
+    preprocessor = DocxPreprocessor(
+        "/skill", "/results", write_root=tmp_path,
+        vision_adapter=adapter, vision_cache=VisionResponseCache(database),
+    )
+    preprocessor._understand_images(task, attempt)
+    preprocessor._understand_images(task, attempt)
+    assert adapter.calls == 1
+    assert attempt.visual_review_mode == "cached"

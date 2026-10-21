@@ -50,6 +50,9 @@ RUN mkdir -p /app/agent-skill-sets/docx-tech-architecture-audit/1.0.0 \
 # The bind-mounted runtime directory must be writable by this UID (see deploy/README.md).
 RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin docguard \
     && mkdir -p /var/lib/docguard \
+    && sed -i 's/\r$//' /usr/local/bin/docguard-entrypoint \
+        /app/doc-audit-integrate-skill/scripts/preprocess_attempt.sh \
+        /app/tect-doc-structure-audit-skill/scripts/preprocess_attempt.sh \
     && chmod 0755 /usr/local/bin/docguard-entrypoint \
     && chown -R docguard:docguard /app /var/lib/docguard
 

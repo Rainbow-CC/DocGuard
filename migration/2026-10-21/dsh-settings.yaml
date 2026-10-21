@@ -1,0 +1,9 @@
+llm-pi-ai:
+  providers:
+    deepseek-official:
+      apiKeyEnv: DEEPSEEK_API_KEY
+agent-default-model:
+  provider: deepseek-official
+  model: INTRANET_MODEL_NAME
+agent-presets:
+  default: cordis

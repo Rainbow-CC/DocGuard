@@ -398,6 +398,7 @@ class AuditAttempt(BaseModel):
     result_uri: str
     input_sha256: str
     gateway_response_id: str | None = None
+    visual_review_mode: Literal["cached", "agent_direct", "disabled"] | None = None
     error: str | None = None
     agent_runs: list[AgentRun] = Field(default_factory=list)
 

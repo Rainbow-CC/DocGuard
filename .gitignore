@@ -22,6 +22,21 @@ tools/test.json
 tools/openclaw-monitor-script.txt
 /review-tmp/
 
+# Local offline deployment artifacts (keep configs and instructions in Git).
+/docguard-*.tar
+/docguard-*.tar.gz
+/docguard-*.sha256
+/docguard-images-manifest.txt
+/migration/**/*.tar
+/migration/**/*.tgz
+/migration/**/*.zip
+/migration/**/docker-compose-linux-*
+/migration/**/runtime/
+/migration/**/docker-static/
+/doc-audit-integrate-skill/SKILL.zip
+/output/
+/docs/.*.bkp
+
 # Local design drafts and generated previews
 /docs/agent-skill-structure.png
 /docs/multi-agent-er.md

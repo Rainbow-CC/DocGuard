@@ -30,7 +30,15 @@ DocGuard 应用负责在启动 Agent 前，在同一 attempt 的 Linux 工作目
 - `work/extracted/rendered/` 的原始渲染 PNG；
 - `work/vision-prompt.txt`、`work/vision-responses/<candidate-id>.raw.txt`；
 
-Agent 必须直接使用这些产物：禁止重新运行提取、构建提示词、调用视觉模型、修改 `DOCGUARD_WORK_DIR`，或覆盖应用已写入的 `$DOCGUARD_EVIDENCE_DIR`。`.raw.txt` 是唯一的视觉事实反馈和可追溯原始响应。Agent 只写临时 findings 和自己的最终 `*.findings.json`。
+Agent 必须直接使用这些产物：禁止重新运行提取、构建提示词、调用外部视觉 API、修改 `DOCGUARD_WORK_DIR`，或覆盖应用已写入的 `$DOCGUARD_EVIDENCE_DIR`。Agent 只写临时 findings 和自己的最终 `*.findings.json`。
+
+调用提示中的 `DOCGUARD_VISUAL_REVIEW_MODE` 决定图片读取方式：
+
+- `cached`（未提供此字段的历史任务也按此模式）：应用执行逐图视觉理解，使用 `.raw.txt` 作为视觉事实反馈。
+- `agent_direct`：应用未配置视觉服务 Key，不调用视觉服务，也不读取或复用视觉缓存。Agent 必须使用能够返回图片内容的读取工具，直接查看 `candidate_images` 对应的 `work/extracted/rendered/` PNG，结合所属章节审核；不得读取 `vision-responses/`。仅查看路径或以文本读取图片不算视觉理解。模型或工具无法读取图片时，必须说明局限性，不得推测图片内容。
+- `disabled`：不执行图片审核。
+
+DSH 的图片读取工具受工作目录限制；调用提示若提供 `DOCGUARD_DIRECT_IMAGE_DIR`，应从该目录读取同名 PNG（应用暂存的原始渲染图副本），并沿用审计包中的原始图片证据 ID，不得修改这些副本。
 
 ## 固定工作流
 
@@ -38,13 +46,13 @@ Agent 必须直接使用这些产物：禁止重新运行提取、构建提示�
 
    验证 `DOCGUARD_AUDIT_MANIFEST` 和 `DOCGUARD_WORK_DIR` 存在且非空；验证 `DOCGUARD_RESULT_FILE` 环境变量非空、路径以 `.findings.json` 结尾、父目录已存在且最终文件尚未存在。完整读取一次 `$DOCGUARD_WORK_DIR/audit-context.md`，需要机器可读证据时仅读取 `$DOCGUARD_WORK_DIR/audit-evidence.json`。`document-structure.json`、原始 DOCX 和图像渲染工具均不属于 Agent 的读取或执行范围。
 
-   对每张已完成视觉理解的图片，读取对应的 `$DOCGUARD_WORK_DIR/vision-responses/<candidate-id>.raw.txt`。视觉响应失败时记录其局限性，但继续完成全文审核。
+   `cached` 模式对每张已完成视觉理解的图片读取对应的 `$DOCGUARD_WORK_DIR/vision-responses/<candidate-id>.raw.txt`；`agent_direct` 模式直接查看对应的原始渲染 PNG。视觉响应失败或无法读取图片时记录其局限性，但继续完成全文审核。
 
 2. 执行全文与图文两路审核。
 
    读取 [references/finding-contract.md](references/finding-contract.md) 和 [review-packs/technical-architecture/review-rules.md](review-packs/technical-architecture/review-rules.md) 各一次，并严格按平台 Finding 契约及本类型规则构造每一项 finding。先审核完整的 `audit-context.md`，形成全文审核发现；不得因为没有图件而忽略全文问题。
 
-   再对每张已取得视觉反馈的最终可见图，使用审计包中的所属章节及原始视觉反馈执行图文一致性审核。跳过视觉理解的装饰性图片不进入逐图审核。图中未体现仅表示该图未提供证据，不表示生产环境不存在；纯文本发现不得以“图中未体现”作为问题依据。
+   再对每张已取得视觉反馈（或在 `agent_direct` 模式下已直接查看）的最终可见图，使用审计包中的所属章节及视觉事实执行图文一致性审核。跳过视觉理解的装饰性图片不进入逐图审核。图中未体现仅表示该图未提供证据，不表示生产环境不存在；纯文本发现不得以“图中未体现”作为问题依据。
 
    构造 `evidence_refs` 时，逐项回查 `$DOCGUARD_WORK_DIR/audit-evidence.json`，而不是从审核记录或记忆中重写证据：
 
