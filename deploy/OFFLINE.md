@@ -34,7 +34,7 @@ curl -fsS http://127.0.0.1:8000/healthz
 ```
 
 继续执行部署手册第 6 节的 Skill 安装和权限修复，以及第 7 节验证。
-默认 DSH 路由需要 `MINIMAX_CN_API_KEY`；使用 OpenClaw 需要 `MINIMAX_API_KEY`。
+默认 OpenClaw 路由需要 `MINIMAX_API_KEY`；切换到 DSH 需要 `MINIMAX_CN_API_KEY`。
 `DASHSCOPE_API_KEY` 可选：配置时使用 Qwen 视觉预处理及缓存；未配置时由内容审核 Agent 直接读取原始渲染 PNG，不使用视觉缓存，此时审核模型和工具须支持图片输入。当前配置使用外部模型 API；内网必须允许这些接口访问，或另行配置可达且兼容的模型服务。仅导入镜像不能提供离线模型推理。
 
 镜像包不含已有数据库、上传文档和运行状态，亦不含真实密钥。需要迁移数据时请另行备份持久化目录。

@@ -51,7 +51,7 @@ flowchart LR
 - `evidence/rendered/`：可由前端受控访问的 PNG 图件；
 - `work/vision-responses/`：逐图视觉模型的原始响应。
 
-[Finding 模型](src/docguard/domain/models.py#L131) 使用 `evidence_refs` 引用 `block:<index>`、`table:<index>` 或 `image:<id>`，并包含原文摘录和解释。表格可指定行列选择器，图件可指定归一化区域。平台会验证引用 ID 和摘录是否真实存在于当前审计包；无效、未知或未完成写入的结果不会进入报告。
+[Finding 模型](src/docguard/domain/models.py) 使用 `evidence_refs` 引用 `block:<index>`、`table:<index>` 或 `image:<id>`，并包含原文摘录和解释。表格可指定行列选择器，图件可指定归一化区域。平台会验证引用 ID 和摘录是否真实存在于当前审计包；无效、未知或未完成写入的结果不会进入报告。
 
 平台以交付目录为结果汇聚边界：读取其中所有完成态的 `*.findings.json` 文件，逐一校验工件元数据、Agent 身份、输入哈希、审核维度以及 Finding 和证据契约；校验通过后合并全部文件中的 Findings，并统一展示在任务详情和最终报告中。Agent 应先写入临时文件，并在本地校验通过后原子重命名为 `*.findings.json`；临时文件及其他文件名不会被读取或展示。
 
@@ -115,7 +115,7 @@ uv run fastapi dev src/docguard/api/app.py
 
 | 变量 | 说明 |
 | --- | --- |
-| `DOCGUARD_DEFAULT_AGENT_BACKEND` | 默认执行后端，通常为 `dsh`。 |
+| `DOCGUARD_DEFAULT_AGENT_BACKEND` | 默认执行后端，通常为 `openclaw`。 |
 | `MINIMAX_CN_API_KEY` | DSH 审核所需模型密钥（Docker 环境见 `deploy/.env.example`）。 |
 | `DASHSCOPE_API_KEY` | 启用 Qwen 视觉审核所需密钥。 |
 | `OPENCLAW_GATEWAY_URL` / `OPENCLAW_API_TOKEN` | 使用 OpenClaw 后端时的 Gateway 地址与鉴权 Token。 |

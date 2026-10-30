@@ -61,10 +61,10 @@ docker compose version
 
 ## 3. 获取源码
 
-以下以部署目标分支 `ui-optimization` 为例；请按实际发布分支或 tag 替换。目标目录必须不存在，避免混入旧文件：
+正式分支为master分支.
 
 ```bash
-git clone --branch ui-optimization --single-branch \
+git clone --branch master --single-branch \
   https://github.com/Rainbow-CC/DocGuard.git /opt/docguard
 cd /opt/docguard
 git rev-parse HEAD

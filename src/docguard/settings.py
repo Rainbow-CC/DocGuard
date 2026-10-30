@@ -80,7 +80,7 @@ class Settings:
             openclaw_gateway_url=_env("OPENCLAW_GATEWAY_URL", "").rstrip("/"),
             openclaw_api_token=_env("OPENCLAW_API_TOKEN", ""),
             action_chain_export_enabled=_enabled("DOCGUARD_ACTION_CHAIN_EXPORT_ENABLED"),
-            default_agent_backend=AgentBackend(_env("DOCGUARD_DEFAULT_AGENT_BACKEND", "dsh")),
+            default_agent_backend=AgentBackend(_env("DOCGUARD_DEFAULT_AGENT_BACKEND", "openclaw")),
             runtime_routes_path=Path(
                 _env("DOCGUARD_RUNTIME_ROUTES_PATH", str(PROJECT_ROOT / "deploy" / "runtime-routes.json"))
             ),
