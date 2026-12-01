@@ -1,6 +1,7 @@
 """Provider-neutral visual understanding and durable response caching."""
 from __future__ import annotations
 
+from contextlib import closing
 import base64
 import hashlib
 import json
@@ -74,12 +75,12 @@ class VisionResponseCache:
         image_sha256 = hashlib.sha256(image).hexdigest()
         prompt_sha256 = hashlib.sha256(prompt.encode()).hexdigest()
         cache_key = hashlib.sha256(f"{image_sha256}:{prompt_sha256}:{adapter.adapter_id}:{adapter.model}".encode()).hexdigest()
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             row = connection.execute("SELECT raw_response FROM vision_response_cache WHERE cache_key = ?", (cache_key,)).fetchone()
             if row:
                 return VisionResponse(adapter.adapter_id, adapter.model, row["raw_response"]), True
         response = adapter.describe(image, prompt, media_type=media_type)
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             connection.execute("INSERT OR IGNORE INTO vision_response_cache VALUES (?, ?, ?, ?, ?, ?, ?)", (cache_key, image_sha256, prompt_sha256, response.adapter_id, response.model, response.raw_response, datetime.now(timezone.utc).isoformat()))
         return response, False
 

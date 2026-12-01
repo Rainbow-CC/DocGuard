@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 
-SCRIPT = Path(__file__).parents[1] / "doc-audit-integrate-skill" / "scripts" / "validate_findings.py"
+SCRIPT = Path(__file__).parents[1] / "docx-tech-architecture-audit" / "scripts" / "validate_findings.py"
 
 
 def _manifest() -> dict[str, object]:
@@ -32,7 +32,7 @@ def _manifest() -> dict[str, object]:
                     "version": "1.0.0",
                     "dimension": "content",
                     "scope": None,
-                    "agent_model_ref": "openclaw/audit-runtime",
+                    "agent_model_ref": "deepseek/deepseek-v4-flash",
                 }
             ],
         },
@@ -71,7 +71,7 @@ def _result(evidence_id: str = "table:35", quote: str = "数据中台 | 数管�
         "scope": None,
         "producer_agent_id": "content-reviewer",
         "producer_agent_version": "1.0.0",
-        "producer_model_ref": "openclaw/audit-runtime",
+        "producer_model_ref": "deepseek/deepseek-v4-flash",
         "findings": [
             {
                 "finding_id": "fd_example",
@@ -100,7 +100,7 @@ def _result(evidence_id: str = "table:35", quote: str = "数据中台 | 数管�
                     }
                 ],
                 "root_cause_key": "example",
-                "agent_backend": "openclaw",
+                "agent_backend": "google_adk",
             }
         ],
     }

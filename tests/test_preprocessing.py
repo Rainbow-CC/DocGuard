@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from hashlib import sha256
-from pathlib import PurePosixPath
+from dataclasses import replace
 from subprocess import CompletedProcess
 from threading import Lock
 from time import sleep
@@ -9,10 +9,12 @@ from time import sleep
 import pytest
 
 from docguard.domain.models import AuditAttempt, CreateTaskRequest, InputDocument
-from docguard.services.preprocessing import PreprocessingError, WslDocxPreprocessor
+from docguard.services.preprocessing import PreprocessingError, NativeDocxPreprocessor
 from docguard.services.store import InMemoryTaskStore
 from docguard.services.tasks import AuditTaskService
 from docguard.services.vision import VisionResponse, VisionResponseCache
+from docguard.settings import Settings
+from test_docx_formatting import write_docx
 
 
 def _task(review_type_registry):
@@ -29,42 +31,34 @@ def _task(review_type_registry):
     )
 
 
-def test_wsl_preprocessor_uses_linux_paths_and_runs_vision(monkeypatch, review_type_registry) -> None:
-    captured = {}
-
-    def fake_run(command, **kwargs):
-        captured["command"] = command
-        return CompletedProcess(command, 0, "", "")
-
-    monkeypatch.setattr("docguard.services.preprocessing.subprocess.run", fake_run)
+def test_native_preprocessor_runs_from_local_docx_path(tmp_path, review_type_registry) -> None:
     task = _task(review_type_registry)
     task.review_type.visual_policy = {"enabled": False}
+    source = tmp_path / "sample document.docx"
+    write_docx(source)
+    task.document.source_uri = source.as_uri()
     attempt = AuditAttempt(input_manifest_uri="pending", result_uri="pending", input_sha256=task.document.content_sha256)
-    preprocessor = WslDocxPreprocessor(
-        "/mnt/c/repo/doc-audit-integrate-skill",
-        PurePosixPath("/home/ubuntu/docguard-results"),
-    )
+    settings = replace(Settings.from_environment(), result_write_root=tmp_path)
 
-    preprocessor.prepare(task, attempt)
+    NativeDocxPreprocessor(settings).prepare(task, attempt)
 
-    assert captured["command"][:5] == ["wsl.exe", "--distribution", "Ubuntu", "--", "bash"]
-    assert captured["command"][5].endswith("/scripts/preprocess_attempt.sh")
-    assert captured["command"][6] == "/home/ubuntu/docguard-inbox/reviewer/sample/source.docx"
-    assert captured["command"][7] == f"/home/ubuntu/docguard-results/{task.task_id}/{attempt.attempt_id}"
+    output = tmp_path / task.task_id / attempt.attempt_id
+    assert (output / "evidence" / "audit-evidence.json").is_file()
+    assert (output / "work" / "extracted" / "block-formatting-context.json").is_file()
 
 
-def test_wsl_preprocessor_surfaces_linux_failure(monkeypatch, review_type_registry) -> None:
+def test_native_preprocessor_surfaces_render_failure(monkeypatch, tmp_path, review_type_registry) -> None:
     monkeypatch.setattr(
         "docguard.services.preprocessing.subprocess.run",
         lambda command, **kwargs: CompletedProcess(command, 2, "", "missing soffice"),
     )
     task = _task(review_type_registry)
-    task.review_type.visual_policy = {"enabled": False}
+    task.document.source_uri = (tmp_path / "sample.docx").as_uri()
     attempt = AuditAttempt(input_manifest_uri="pending", result_uri="pending", input_sha256=task.document.content_sha256)
-    preprocessor = WslDocxPreprocessor("/skill", "/results")
+    settings = replace(Settings.from_environment(), result_write_root=tmp_path)
 
     with pytest.raises(PreprocessingError, match="missing soffice"):
-        preprocessor.prepare(task, attempt)
+        NativeDocxPreprocessor(settings).prepare(task, attempt)
 
 
 class CountingVisionAdapter:
@@ -107,10 +101,8 @@ def test_vision_batch_limits_concurrency_to_ten(
     _vision_work(tmp_path, task, attempt, 11)
     cache_database_path = tmp_path / "cache.sqlite3"
     provision_database(cache_database_path)
-    preprocessor = WslDocxPreprocessor(
-        "/skill",
-        "/results",
-        write_root=tmp_path,
+    preprocessor = NativeDocxPreprocessor(
+        replace(Settings.from_environment(), result_write_root=tmp_path),
         vision_adapter=adapter,
         vision_cache=VisionResponseCache(cache_database_path),
     )
@@ -131,10 +123,8 @@ def test_vision_batch_rejects_more_than_fifty_images_without_calls(
     _vision_work(tmp_path, task, attempt, 51)
     cache_database_path = tmp_path / "cache.sqlite3"
     provision_database(cache_database_path)
-    preprocessor = WslDocxPreprocessor(
-        "/skill",
-        "/results",
-        write_root=tmp_path,
+    preprocessor = NativeDocxPreprocessor(
+        replace(Settings.from_environment(), result_write_root=tmp_path),
         vision_adapter=adapter,
         vision_cache=VisionResponseCache(cache_database_path),
     )

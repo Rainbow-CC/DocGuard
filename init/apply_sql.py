@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 
@@ -20,7 +21,7 @@ def provision_database(database_path: Path | str) -> list[str]:
     if not scripts:
         raise RuntimeError(f"No SQL initialization scripts found in {SQL_DIRECTORY}")
 
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection, connection:
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         for script in scripts:

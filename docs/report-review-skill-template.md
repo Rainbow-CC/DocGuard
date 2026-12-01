@@ -13,22 +13,7 @@ description: 使用 DocGuard 通用 DOCX 证据流水线审核 <报告类型>，
 
 ## 固定流程
 
-1. 只读 `INPUT_DOCX`，用 core 的 `extract_docx_structure.py` 以接受修订视图提取文档。
-2. 用 core 的 `build_audit_packet.py` 生成 `audit-context.md` 和 `audit-evidence.json`，并交付渲染图件。
-3. 读取 core 的 `references/finding-contract.md`、`references/agent-result-contract.md`，再读取 `DOCGUARD_RULE_PACK` 指向的规则包。
-4. 仅当 `DOCGUARD_VISUAL_POLICY` 启用时，使用规则包提供的视觉模板与事实 Schema 做图件理解。
-5. 只按平台 Finding 契约构造 `findings`；不得添加类型私有字段或输出 Markdown 报告。
-6. 将完整结果写入临时文件，运行 core 的 `validate_findings.py`，成功后原子重命名到 `DOCGUARD_RESULT_FILE`。
-
-## 可变内容
-
-每个新类型只新增以下内容：
-
-```text
-review-packs/<report-type>/
-├── review-rules.md
-├── visual-policy.yaml
-└── 可选的视觉提示词和事实 Schema
-```
-
-不得复制或修改 core 的提取、证据、Finding 校验与原子交付逻辑。规则包版本必须与任务 manifest 的审核类型快照一致。
+1. 将与 `SKILL.md` 中 `name` 同名的技能目录放在 `DOCGUARD_SKILL_ROOT` 下。
+2. 把审核规则放入 `references/<report-type>/review-rules.md`。Agent 定义的 `skill_ref` 指定技能名，`rule_pack_ref` 设为 `<report-type>/review-rules.md`。
+3. 使用 `load_skill_resource` 读取规则和 `references/finding-contract.md`。用 `read_audit_input` 从 offset 0 顺序读取全部证据。可通过 `read_visual_facts` 获取已有视觉反馈。
+4. 调用 `submit_findings` 提交 findings。无发现时提交空数组。DocGuard 填充运行身份、验证证据并原子保存结果。

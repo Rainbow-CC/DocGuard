@@ -15,7 +15,7 @@ RUN apt-get update \
         poppler-utils \
         fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir "uv>=0.6,<1" "Pillow>=10,<12"
+    && pip install --no-cache-dir "uv>=0.6,<1"
 
 WORKDIR /app
 
@@ -25,7 +25,8 @@ RUN uv sync --frozen --no-dev --no-install-project
 
 COPY src ./src
 COPY init ./init
-COPY doc-audit-integrate-skill ./doc-audit-integrate-skill
+COPY docx-tech-architecture-audit ./docx-tech-architecture-audit
+COPY docx-tech-format-audit ./docx-tech-format-audit
 COPY README.md ./
 RUN uv sync --frozen --no-dev
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 import sqlite3
 from pathlib import Path
 
@@ -25,7 +26,7 @@ class ReviewTypeRegistry:
         return cls(Settings.from_environment().database_path)
 
     def reload(self) -> None:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             rows = connection.execute(
                 """
                 SELECT review.definition AS review_definition, agent.definition AS agent_definition
@@ -64,7 +65,7 @@ class ReviewTypeRegistry:
 
     def register(self, definition: ReviewTypeDefinition, *, enabled: bool = True) -> None:
         """Install a new immutable version and make it the active version when requested."""
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             if enabled:
                 connection.execute(
                     "UPDATE review_type_definitions SET enabled = 0 WHERE review_type_id = ?",
@@ -88,7 +89,7 @@ class ReviewTypeRegistry:
 
     def register_agent(self, definition: AuditAgentDefinition, *, enabled: bool = True) -> None:
         """Register an immutable Agent definition for later reuse by review types."""
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             self._get_or_create_agent_pk(connection, definition, enabled=enabled)
 
     @staticmethod

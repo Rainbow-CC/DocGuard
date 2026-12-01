@@ -26,6 +26,7 @@ import json
 import mimetypes
 import re
 import shutil
+import os
 import subprocess
 import sys
 import tempfile
@@ -539,11 +540,11 @@ def convert_vector_to_pdf(source: Path, destination: Path, soffice: str) -> tupl
     with tempfile.TemporaryDirectory(prefix="docx-render-profile-") as profile:
         command = [
             soffice, "--headless", "--norestore", "--nolockcheck", "--nodefault", "--nofirststartwizard",
-            f"-env:UserInstallation=file://{Path(profile).as_posix()}",
+            f"-env:UserInstallation={Path(profile).resolve().as_uri()}",
             "--convert-to", "pdf:draw_pdf_Export", "--outdir", str(destination.parent), str(source),
         ]
         try:
-            completed = subprocess.run(command, text=True, capture_output=True, timeout=90, check=False)
+            completed = subprocess.run(command, encoding="utf-8", errors="replace", capture_output=True, timeout=90, check=False)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return False, str(exc)
     if completed.returncode == 0 and destination.exists():
@@ -551,12 +552,48 @@ def convert_vector_to_pdf(source: Path, destination: Path, soffice: str) -> tupl
     return False, (completed.stderr or completed.stdout).strip().replace("\n", " ")
 
 
+def default_soffice() -> str:
+    if os.name != "nt":
+        return "soffice"
+    if executable := shutil.which("soffice.com"):
+        return executable
+    for variable in ("ProgramFiles", "ProgramFiles(x86)"):
+        if root := os.environ.get(variable):
+            executable = Path(root) / "LibreOffice" / "program" / "soffice.com"
+            if executable.is_file():
+                return str(executable)
+    return "soffice.com"
+
+
+def rasterize_pdf_windows(pdf: Path, target: Path, dpi: int) -> tuple[bool, str]:
+    """Render in the extraction subprocess using the Windows PDFium wheel."""
+    import pypdfium2 as pdfium
+
+    try:
+        with pdfium.PdfDocument(pdf) as document:
+            page = document[0]
+            try:
+                bitmap = page.render(scale=dpi / 72)
+                try:
+                    bitmap.to_pil().save(target, "PNG")
+                finally:
+                    bitmap.close()
+            finally:
+                page.close()
+    except (pdfium.PdfiumError, IndexError, OSError) as exc:
+        return False, str(exc)
+    return True, ""
+
+
 def rasterize_pdf(pdf: Path, target: Path, pdftoppm: str, dpi: int) -> tuple[bool, str]:
-    """Render the first PDF page at a controlled DPI using Poppler."""
+    """Render the first PDF page using the renderer for the host OS."""
+    if os.name == "nt":
+        return rasterize_pdf_windows(pdf, target, dpi)
     try:
         completed = subprocess.run(
             [pdftoppm, "-f", "1", "-l", "1", "-r", str(dpi), "-png", "-singlefile", str(pdf), str(target.with_suffix(""))],
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             capture_output=True,
             timeout=90,
             check=False,
@@ -573,11 +610,11 @@ def fallback_vector_png(source: Path, target: Path, soffice: str) -> tuple[bool,
     with tempfile.TemporaryDirectory(prefix="docx-render-profile-") as profile:
         command = [
             soffice, "--headless", "--norestore", "--nolockcheck", "--nodefault", "--nofirststartwizard",
-            f"-env:UserInstallation=file://{Path(profile).as_posix()}",
+            f"-env:UserInstallation={Path(profile).resolve().as_uri()}",
             "--convert-to", "png", "--outdir", str(target.parent), str(source),
         ]
         try:
-            completed = subprocess.run(command, text=True, capture_output=True, timeout=90, check=False)
+            completed = subprocess.run(command, encoding="utf-8", errors="replace", capture_output=True, timeout=90, check=False)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return False, str(exc)
     generated = target.parent / f"{source.stem}.png"
@@ -649,7 +686,7 @@ def extract(
     docx: Path,
     output: Path,
     render: bool = False,
-    soffice: str = "soffice",
+    soffice: str | None = None,
     revision_mode: str = "accept",
     pdftoppm: str = "pdftoppm",
     vector_dpi: int = DEFAULT_VECTOR_RENDER_DPI,
@@ -795,7 +832,7 @@ def extract(
             chapter["block_end"] = chapters[position + 1]["block_start"] - 1 if position + 1 < len(chapters) else len(blocks) - 1
         media = list(media_by_id.values())
         if render:
-            render_png(media, output, soffice, pdftoppm, vector_dpi, warnings)
+            render_png(media, output, soffice or default_soffice(), pdftoppm, vector_dpi, warnings)
         return {
             "source": str(docx.resolve()),
             "revisions": revisions,
@@ -817,7 +854,7 @@ def main() -> int:
     parser.add_argument("docx", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--render-png", action="store_true", help="Create vision-ready PNG files; EMF/WMF are cropped and rendered at high resolution.")
-    parser.add_argument("--soffice", default="soffice", help="LibreOffice executable (default: soffice).")
+    parser.add_argument("--soffice", help="LibreOffice executable (default: use the host OS installation).")
     parser.add_argument("--pdftoppm", default="pdftoppm", help="Poppler pdftoppm executable for high-resolution vector rendering (default: pdftoppm).")
     parser.add_argument("--vector-dpi", type=int, default=DEFAULT_VECTOR_RENDER_DPI, help=f"DPI for EMF/WMF rendering (default: {DEFAULT_VECTOR_RENDER_DPI}).")
     parser.add_argument("--revision-mode", choices=("accept", "all"), default="accept", help="Use accepted revisions (default) or include all revision content.")

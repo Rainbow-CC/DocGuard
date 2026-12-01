@@ -6,7 +6,7 @@ import zipfile
 from pathlib import Path
 
 
-SCRIPT = Path(__file__).parents[1] / "doc-audit-integrate-skill" / "scripts" / "extract_docx_structure.py"
+SCRIPT = Path(__file__).parents[1] / "docx-tech-architecture-audit" / "scripts" / "extract_docx_structure.py"
 SPEC = importlib.util.spec_from_file_location("extract_docx_structure", SCRIPT)
 assert SPEC and SPEC.loader
 extractor = importlib.util.module_from_spec(SPEC)
@@ -164,3 +164,26 @@ def test_context_builds_nested_text_only_tree() -> None:
     assert child["title"]["text"] == "1.1 小节"
     assert child_body["text"] == "小节正文"
     assert second["title"]["text"] == "第二章"
+
+def test_native_pdf_rasterizer_produces_png_at_300_dpi(tmp_path):
+    import shutil
+    from PIL import Image, ImageDraw
+    import pytest
+
+    if sys.platform != "win32" and not shutil.which("pdftoppm"):
+        pytest.skip("Linux renderer requires pdftoppm")
+
+    pdf = tmp_path / "diagram.pdf"
+    png = tmp_path / "diagram.png"
+    source = Image.new("RGB", (144, 72), "white")
+    ImageDraw.Draw(source).line((16, 36, 128, 36), fill="black", width=2)
+    source.save(pdf, "PDF", dpi=(72, 72))
+
+    success, detail = extractor.rasterize_pdf(pdf, png, "pdftoppm", 300)
+
+    assert success, detail
+    with Image.open(png) as image:
+        assert image.format == "PNG"
+        assert image.size == (600, 300)
+        minimum, maximum = image.convert("L").getextrema()
+        assert minimum < 32 and maximum > 240

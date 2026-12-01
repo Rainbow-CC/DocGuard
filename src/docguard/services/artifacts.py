@@ -3,13 +3,12 @@ from __future__ import annotations
 import json
 import logging
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from docguard.domain.models import (
-    AgentBackend,
     AgentRun,
     AuditAttempt,
     AuditTask,
@@ -50,16 +49,15 @@ class ArtifactValidationError(ValueError):
 
 
 class ArtifactStore:
-    """Maps a task attempt to a shared WSL directory with atomic result delivery."""
+    """Stores local audit inputs and validates atomically delivered results."""
 
-    def __init__(self, write_root: Path | str, agent_root: PurePosixPath | str) -> None:
+    def __init__(self, write_root: Path | str) -> None:
         self.write_root = Path(write_root)
-        self.agent_root = PurePosixPath(agent_root)
 
     @classmethod
     def from_environment(cls) -> ArtifactStore:
         settings = Settings.from_environment()
-        return cls(settings.result_write_root, settings.result_agent_root)
+        return cls(settings.result_write_root)
 
     def prepare(self, task: AuditTask) -> AuditAttempt:
         attempt = AuditAttempt(
@@ -69,7 +67,6 @@ class ArtifactStore:
         )
         local_dir = self._local_dir(task.task_id, attempt.attempt_id)
         local_dir.mkdir(parents=True, exist_ok=False)
-        agent_dir = self._agent_dir(task.task_id, attempt.attempt_id)
         manifest = {
             "schema_version": "docguard-audit-input-v1",
             "task_id": task.task_id,
@@ -80,14 +77,14 @@ class ArtifactStore:
         }
         manifest_path = local_dir / "input-manifest.json"
         self._atomic_write_json(manifest_path, manifest)
-        attempt.input_manifest_uri = f"file://{agent_dir / 'input-manifest.json'}"
+        attempt.input_manifest_uri = manifest_path.resolve().as_uri()
         findings_dir = local_dir / "findings"
         findings_dir.mkdir()
-        attempt.result_uri = f"file://{agent_dir / 'findings'}"
+        attempt.result_uri = findings_dir.resolve().as_uri()
         attempt.agent_runs = [
             AgentRun(
                 agent=agent,
-                result_uri=f"file://{agent_dir / 'findings' / f'{agent.artifact_stem}.findings.json'}",
+                result_uri=(findings_dir.resolve() / f"{agent.artifact_stem}.findings.json").as_uri(),
             )
             for agent in task.review_type.resolved_agents()
         ] if task.review_type else []
@@ -102,6 +99,20 @@ class ArtifactStore:
             findings_dir,
         )
         return attempt
+
+    def write_result(
+        self, task: AuditTask, attempt: AuditAttempt, run: AgentRun, findings: list[Finding]
+    ) -> None:
+        metadata = self._result_metadata(task, attempt, run)
+        result = AgentResult(schema_version="docguard-agent-result-v1", findings=findings, **metadata)
+        self._validate_evidence_refs(result.findings, self.read_evidence(task, attempt))
+        path = (
+            self._local_dir(task.task_id, attempt.attempt_id) / "findings"
+            / f"{run.agent.artifact_stem}.findings.json"
+        )
+        if path.exists():
+            raise ArtifactValidationError("Findings have already been submitted for this run")
+        self._atomic_write_json(path, result.model_dump(mode="json"))
 
     def read_results(self, task: AuditTask, attempt: AuditAttempt) -> list[AgentResult]:
         """Read every completed specialist artifact for an attempt.
@@ -154,9 +165,9 @@ class ArtifactStore:
         evidence = self.read_evidence(task, attempt)
         self._validate_evidence_refs(result.findings, evidence)
         for finding in result.findings:
-            if finding.agent_backend is not AgentBackend.OPENCLAW:
+            if finding.agent_backend is not run.agent.agent_backend:
                 raise ArtifactValidationError(
-                    "OpenClaw artifacts must declare agent_backend=openclaw"
+                    "Finding backend differs from the producing agent"
                 )
         logger.info(
             "artifact.result_validated task_id=%s attempt_id=%s agent_id=%s findings=%s",
@@ -243,7 +254,14 @@ class ArtifactStore:
     ) -> None:
         if result.schema_version != "docguard-agent-result-v1":
             raise ArtifactValidationError(f"Unsupported result schema: {result.schema_version}")
-        expected = {
+        expected = self._result_metadata(task, attempt, run)
+        actual = result.model_dump(include=set(expected))
+        if actual != expected:
+            raise ArtifactValidationError("Findings artifact does not match this task attempt")
+
+    @staticmethod
+    def _result_metadata(task: AuditTask, attempt: AuditAttempt, run: AgentRun) -> dict:
+        return {
             "task_id": task.task_id,
             "attempt_id": attempt.attempt_id,
             "input_sha256": task.document.content_sha256,
@@ -263,9 +281,6 @@ class ArtifactStore:
             "producer_agent_version": run.agent.version,
             "producer_model_ref": run.agent.agent_model_ref,
         }
-        actual = result.model_dump(include=set(expected))
-        if actual != expected:
-            raise ArtifactValidationError("Findings artifact does not match this task attempt")
 
     def _validate_evidence_refs(
         self, findings: list[Finding], evidence: dict[str, Any] | None
@@ -313,9 +328,6 @@ class ArtifactStore:
 
     def _local_dir(self, task_id: str, attempt_id: str) -> Path:
         return self.write_root / task_id / attempt_id
-
-    def _agent_dir(self, task_id: str, attempt_id: str) -> PurePosixPath:
-        return self.agent_root / task_id / attempt_id
 
     @staticmethod
     def _atomic_write_json(path: Path, payload: dict[str, object]) -> None:

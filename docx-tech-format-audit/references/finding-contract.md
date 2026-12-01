@@ -1,6 +1,5 @@
 # DocGuard 平台 Finding 契约
 
-所有报告审核 Agent 必须基于 `audit-context.md`、`audit-evidence.json` 和最终可见图件交付可由 DocGuard 校验、展示和渲染的 `findings`。不得输出最终 Markdown 审核报告。
 
 ## 固定约束
 
@@ -13,7 +12,7 @@ problem_description, impact, revision_suggestion, revision_location,
 completion_criteria, evidence_ids, evidence_refs, root_cause_key, agent_backend
 ```
 
-- `schema_version` 固定为 `finding-v1`，`agent_backend` 固定为 `openclaw`；`confidence` 范围为 0 至 1。
+- `schema_version` 固定为 `finding-v1`，`agent_backend` 固定为 `google_adk`；`confidence` 范围为 0 至 1。
 
 ## 标准 Finding 示例
 
@@ -49,7 +48,7 @@ completion_criteria, evidence_ids, evidence_refs, root_cause_key, agent_backend
     }
   ],
   "root_cause_key": "<稳定、可解释的根因键>",
-  "agent_backend": "openclaw"
+  "agent_backend": "google_adk"
 }
 ```
 - 所有结论必须有可定位的输入证据。没有明确证据时使用“不确定”，不得推断生产事实或监管结论。

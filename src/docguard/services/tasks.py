@@ -4,12 +4,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 
-from docguard.adapters.agents import (
-    GatewayExecutionError,
-    OpenClawAgentGateway,
-    AgentGateway,
-    graph_gateway_for,
-)
+from docguard.services.adk import DocGuardAdk
 from docguard.domain.models import (
     AgentBackend,
     AgentRun,
@@ -20,10 +15,9 @@ from docguard.domain.models import (
     CreateTaskRequest,
     TaskStatus,
 )
-from docguard.graph.audit_graph import build_audit_graph
 from docguard.services.artifacts import ArtifactStore, ArtifactValidationError
 from docguard.services.profiles import ReviewTypeRegistry
-from docguard.services.preprocessing import AuditPreprocessor, PreprocessingError, WslDocxPreprocessor
+from docguard.services.preprocessing import AuditPreprocessor, NativeDocxPreprocessor
 from docguard.services.reporting import render_markdown
 from docguard.services.store import TaskStore
 from docguard.settings import Settings
@@ -38,36 +32,33 @@ class AuditTaskService:
         store: TaskStore,
         review_types: ReviewTypeRegistry,
         artifacts: ArtifactStore | None = None,
-        agent_gateway: AgentGateway | None = None,
+        adk: DocGuardAdk | None = None,
         preprocessor: AuditPreprocessor | None = None,
         settings: Settings | None = None,
     ) -> None:
         settings = settings or Settings.from_environment()
         self.store = store
         self.review_types = review_types
-        self.artifacts = artifacts or ArtifactStore(settings.result_write_root, settings.result_agent_root)
-        self.agent_gateway = agent_gateway or OpenClawAgentGateway(
-            settings.openclaw_gateway_url, settings.openclaw_api_token
-        )
-        self.preprocessor = preprocessor or WslDocxPreprocessor(
-            settings.skill_agent_root,
-            settings.result_agent_root,
-            command=settings.preprocess_command,
-            distribution=settings.wsl_distribution,
-            write_root=settings.result_write_root,
-        )
+        self.artifacts = artifacts or ArtifactStore(settings.result_write_root)
+        self.adk = adk or DocGuardAdk(settings, self.artifacts)
+        self.preprocessor = preprocessor or NativeDocxPreprocessor(settings)
+        self.adk_model = settings.adk_model
 
     def create(self, request: CreateTaskRequest) -> AuditTask:
         review_type = self.review_types.get(request.review_type_id)
         agents = review_type.resolved_agents()
         if not agents:
             raise KeyError(f"Review type {request.review_type_id} has no registered agents")
-        backend = request.agent_backend or agents[0].agent_backend
+        if any(agent.agent_backend != AgentBackend.GOOGLE_ADK for agent in agents):
+            raise KeyError(f"Review type {request.review_type_id} requires an ADK agent definition")
+        review_type.agents = [
+            agent.model_copy(update={"agent_model_ref": self.adk_model}) for agent in agents
+        ]
         task = AuditTask(
             document=request.document,
             profile=review_type.profile,
             review_type=review_type,
-            agent_backend=backend,
+            agent_backend=AgentBackend.GOOGLE_ADK,
         )
         created = self.store.create(task)
         logger.info(
@@ -82,27 +73,27 @@ class AuditTaskService:
 
     def run(self, task_id: str) -> AuditTask:
         task = self.store.get(task_id)
-        logger.info("task.run.started task_id=%s backend=%s", task_id, task.agent_backend.value)
-        self.store.update(task, status=TaskStatus.RUNNING)
-        task.checkpoint_thread_id = task.task_id
-        if task.agent_backend is AgentBackend.OPENCLAW:
-            return self._run_openclaw(task)
+        if task.status is not TaskStatus.QUEUED:
+            return task
+        attempt = None
         try:
-            graph = build_audit_graph(graph_gateway_for(task.agent_backend))
-            result = graph.invoke({"task": task}, {"configurable": {"thread_id": task.task_id}})
-            task.findings = result["findings"]
-            task.report_markdown = result["report_markdown"]
-            completed = self.store.update(task, status=TaskStatus.COMPLETED)
-            logger.info(
-                "task.run.completed task_id=%s findings=%s", task_id, len(completed.findings)
-            )
-            return completed
+            attempt = self.artifacts.prepare(task)
+            task.attempts.append(attempt)
+            self._set_attempt_status(attempt, AttemptStatus.RUNNING)
+            self.store.update(task, status=TaskStatus.RUNNING, error=None)
+            self.preprocessor.prepare(task, attempt)
+            self._dispatch_agent_runs(task, attempt)
+            self._set_attempt_status(attempt, AttemptStatus.COLLECTING)
+            self.store.update(task, status=TaskStatus.COLLECTING, error=attempt.error)
+            return self.collect(task_id, attempt.attempt_id)
         except Exception as exc:
             logger.exception("task.run.failed task_id=%s", task_id)
+            if attempt is not None:
+                self._set_attempt_status(attempt, AttemptStatus.FAILED, str(exc))
             return self.store.update(task, status=TaskStatus.FAILED, error=str(exc))
 
     def collect(self, task_id: str, attempt_id: str | None = None) -> AuditTask:
-        """Reconcile a durable agent result after normal completion or an SSE failure."""
+        """Reconcile a durable agent result after a local run."""
         task = self.store.get(task_id)
         logger.info("task.collect.started task_id=%s attempt_id=%s", task_id, attempt_id)
         if task.status is TaskStatus.COMPLETED:
@@ -129,6 +120,14 @@ class AuditTaskService:
                     self._set_agent_run_status(run, AgentRunStatus.COMPLETED)
                 elif run.status is not AgentRunStatus.FAILED:
                     self._set_agent_run_status(run, AgentRunStatus.COLLECTING)
+            if attempt.error and task.agent_backend is AgentBackend.GOOGLE_ADK:
+                for run in attempt.agent_runs:
+                    if run.status is not AgentRunStatus.COMPLETED:
+                        self._set_agent_run_status(
+                            run, AgentRunStatus.FAILED, run.error or attempt.error
+                        )
+                self._set_attempt_status(attempt, AttemptStatus.FAILED, attempt.error)
+                return self.store.update(task, status=TaskStatus.FAILED, error=attempt.error)
             self._set_attempt_status(attempt, AttemptStatus.COLLECTING)
             logger.info(
                 "task.collect.waiting_for_artifact task_id=%s attempt_id=%s",
@@ -137,12 +136,12 @@ class AuditTaskService:
             )
             return self.store.update(task, status=TaskStatus.COLLECTING)
 
-        # Findings remain atomic; root_cause_key is explanatory metadata only.
-        # task.findings = list(merged.values())
         task.findings = [finding for result in results for finding in result.findings]
         findings_by_dimension: dict[str, list] = {}
         for result in results:
-            label = result.dimension if result.scope is None else f"{result.dimension} / {result.scope}"
+            label = (
+                result.dimension if result.scope is None else f"{result.dimension} / {result.scope}"
+            )
             findings_by_dimension[label] = result.findings
         task.report_markdown = render_markdown(
             task.profile,
@@ -150,8 +149,10 @@ class AuditTaskService:
             self.artifacts.read_evidence(task, attempt),
             findings_by_dimension,
         )
+        for run in attempt.agent_runs:
+            self._set_agent_run_status(run, AgentRunStatus.COMPLETED, None)
         self._set_attempt_status(attempt, AttemptStatus.COMPLETED, None)
-        completed = self.store.update(task, status=TaskStatus.COMPLETED)
+        completed = self.store.update(task, status=TaskStatus.COMPLETED, error=None)
         logger.info(
             "task.collect.completed task_id=%s attempt_id=%s findings=%s",
             task_id,
@@ -167,75 +168,6 @@ class AuditTaskService:
             if task.status is TaskStatus.COLLECTING and task.attempts:
                 reconciled.append(self.collect(task.task_id))
         return reconciled
-
-    def continue_collecting(self, task_id: str) -> AuditTask:
-        """Prompt a disconnected OpenClaw task to continue in its existing session."""
-        task = self.store.get(task_id)
-        if task.status is not TaskStatus.COLLECTING:
-            raise ValueError(f"Task {task_id} is not collecting")
-        if task.agent_backend is not AgentBackend.OPENCLAW:
-            raise ValueError(f"Task {task_id} does not use the OpenClaw backend")
-
-        attempt = self._attempt(task, None)
-        self._set_attempt_status(attempt, AttemptStatus.RUNNING, None)
-        self.store.update(task, status=TaskStatus.RUNNING, error=None)
-        logger.info("task.openclaw.continue_started task_id=%s attempt_id=%s", task_id, attempt.attempt_id)
-        try:
-            for run in attempt.agent_runs:
-                if run.status is AgentRunStatus.COMPLETED:
-                    continue
-                response_id = self.agent_gateway.continue_attempt(task, attempt, run)
-                if response_id:
-                    run.gateway_response_id = response_id
-                    attempt.gateway_response_id = attempt.gateway_response_id or response_id
-                self._set_agent_run_status(run, AgentRunStatus.COLLECTING)
-            self._set_attempt_status(attempt, AttemptStatus.COLLECTING)
-        except GatewayExecutionError as exc:
-            # Keep the task actionable: another continuation may still reach the agent.
-            self._set_attempt_status(attempt, AttemptStatus.COLLECTING, str(exc))
-            logger.exception(
-                "task.openclaw.continue_error task_id=%s attempt_id=%s error=%s",
-                task_id,
-                attempt.attempt_id,
-                exc,
-            )
-        self.store.update(task, status=TaskStatus.COLLECTING, error=attempt.error)
-        return self.collect(task_id, attempt.attempt_id)
-
-    def _run_openclaw(self, task: AuditTask) -> AuditTask:
-        logger.info("task.openclaw.prepare_started task_id=%s", task.task_id)
-        attempt = self.artifacts.prepare(task)
-        task.attempts.append(attempt)
-        self._set_attempt_status(attempt, AttemptStatus.RUNNING)
-        self.store.update(task, status=TaskStatus.RUNNING)
-        try:
-            self.preprocessor.prepare(task, attempt)
-        except PreprocessingError as exc:
-            self._set_attempt_status(attempt, AttemptStatus.FAILED, str(exc))
-            logger.exception("task.preprocessing.failed task_id=%s attempt_id=%s", task.task_id, attempt.attempt_id)
-            return self.store.update(task, status=TaskStatus.FAILED, error=str(exc))
-        try:
-            self._dispatch_agent_runs(task, attempt)
-            self._set_attempt_status(attempt, AttemptStatus.COLLECTING)
-            logger.info(
-                "task.openclaw.gateway_finished task_id=%s attempt_id=%s response_id=%s",
-                task.task_id,
-                attempt.attempt_id,
-                attempt.gateway_response_id,
-            )
-        except GatewayExecutionError as exc:
-            # A transport failure is deliberately non-terminal: the agent may have
-            # finished writing its artifact after the SSE connection disappeared.
-            self._set_attempt_status(attempt, AttemptStatus.COLLECTING, str(exc))
-            logger.exception(
-                "task.openclaw.gateway_error task_id=%s attempt_id=%s error=%s",
-                task.task_id,
-                attempt.attempt_id,
-                exc,
-            )
-        # Persist SSE metadata before reconciliation reloads the task from a durable store.
-        self.store.update(task, status=TaskStatus.COLLECTING, error=attempt.error)
-        return self.collect(task.task_id, attempt.attempt_id)
 
     @staticmethod
     def _set_attempt_status(
@@ -255,32 +187,24 @@ class AuditTaskService:
             run.error = error
 
     def _dispatch_agent_runs(self, task: AuditTask, attempt: AuditAttempt) -> None:
-        """Start independent specialists concurrently; collection remains artifact-based."""
         if not attempt.agent_runs:
-            raise GatewayExecutionError("Review type has no registered audit agents")
+            raise ValueError("Review type has no registered audit agents")
 
-        def dispatch(run: AgentRun) -> tuple[AgentRun, str | None, Exception | None]:
-            self._set_agent_run_status(run, AgentRunStatus.RUNNING)
-            try:
-                return run, self.agent_gateway.execute_attempt(task, attempt, run), None
-            except Exception as exc:  # Gateway failures are reconciled through durable artifacts.
-                return run, None, exc
-
-        with ThreadPoolExecutor(max_workers=len(attempt.agent_runs), thread_name_prefix="docguard-agent") as executor:
-            futures = [executor.submit(dispatch, run) for run in attempt.agent_runs]
+        with ThreadPoolExecutor(max_workers=min(len(attempt.agent_runs), 8)) as executor:
+            futures = {}
+            for run in attempt.agent_runs:
+                self._set_agent_run_status(run, AgentRunStatus.RUNNING)
+                futures[executor.submit(self.adk.run, task, attempt, run)] = run
             for future in as_completed(futures):
-                run, response_id, error = future.result()
-                if response_id:
-                    run.gateway_response_id = response_id
-                    attempt.gateway_response_id = attempt.gateway_response_id or response_id
-                if error:
-                    self._set_agent_run_status(run, AgentRunStatus.COLLECTING, str(error))
-                    logger.warning(
-                        "task.openclaw.agent_gateway_error task_id=%s attempt_id=%s agent_id=%s error=%s",
-                        task.task_id,
-                        attempt.attempt_id,
-                        run.agent.agent_id,
-                        error,
+                run = futures[future]
+                try:
+                    future.result()
+                except Exception as exc:
+                    logger.exception(
+                        "adk.run.failed task_id=%s agent=%s", task.task_id, run.agent.agent_id
+                    )
+                    self._set_agent_run_status(
+                        run, AgentRunStatus.FAILED, str(exc) or type(exc).__name__
                     )
                 else:
                     self._set_agent_run_status(run, AgentRunStatus.COLLECTING)
@@ -290,7 +214,7 @@ class AuditTaskService:
     @staticmethod
     def _attempt(task: AuditTask, attempt_id: str | None) -> AuditAttempt:
         if not task.attempts:
-            raise ValueError(f"Task {task.task_id} has no OpenClaw attempt")
+            raise ValueError(f"Task {task.task_id} has no audit attempt")
         if attempt_id is None:
             return task.attempts[-1]
         for attempt in task.attempts:

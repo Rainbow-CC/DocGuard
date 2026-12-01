@@ -33,6 +33,8 @@ class AttemptStatus(StrEnum):
 
 
 class AgentBackend(StrEnum):
+    GOOGLE_ADK = "google_adk"
+    # Legacy values are accepted when reading historical records.
     STUB = "stub"
     OPENCLAW = "openclaw"
     LANGCHAIN = "langchain"
@@ -121,7 +123,7 @@ class EvidenceRef(BaseModel):
 class Finding(BaseModel):
     """The JSON contract returned by an audit agent.
 
-    The Chinese field names mirror the OpenClaw skill contract.  The two
+    The Chinese field names mirror the Skill contract.  The two
     legacy aliases keep previously produced Finding payloads readable while
     ensuring new JSON schema/output uses the contract names.
 
@@ -136,7 +138,7 @@ class Finding(BaseModel):
     review_dimension: str
     judgment: FindingJudgment = Field(
         validation_alias=AliasChoices("judgment", "decision"),
-        description="审核判定，必须取 OpenClaw skill 定义的发现判定之一",
+        description="审核判定，必须取 Skill 定义的发现判定之一",
     )
     severity: Severity
     confidence: float = Field(ge=0, le=1)
@@ -207,7 +209,7 @@ class AuditAgentDefinition(BaseModel):
             version="1.0.0",
             dimension="architecture",       # Stable report category.
             scope="deployment",              # Optional category subdivision.
-            agent_model_ref="openclaw/architect",
+            agent_model_ref="deepseek/deepseek-v4-flash",
             skill_ref="docx-architecture-advisor",
             rule_pack_ref="technical-architecture/architecture-rules.md",
             rule_pack_version="1.0.0",
@@ -222,7 +224,7 @@ class AuditAgentDefinition(BaseModel):
     version: str
     dimension: str = Field(pattern=r"^[a-z][a-z0-9-]*$")
     scope: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9-]*$")
-    agent_backend: AgentBackend = AgentBackend.OPENCLAW
+    agent_backend: AgentBackend = AgentBackend.GOOGLE_ADK
     agent_model_ref: str
     skill_ref: str
     rule_pack_ref: str
@@ -262,7 +264,7 @@ class InputDocument(BaseModel):
 class CreateTaskRequest(BaseModel):
     document: InputDocument
     review_type_id: str = Field(min_length=1, pattern=r"^[a-z][a-z0-9-]*$")
-    agent_backend: AgentBackend | None = None
+    agent_backend: Literal[AgentBackend.GOOGLE_ADK] | None = None
 
 
 class AuditTask(BaseModel):
@@ -279,7 +281,6 @@ class AuditTask(BaseModel):
     error: str | None = None
     findings: list[Finding] = Field(default_factory=list)
     report_markdown: str | None = None
-    checkpoint_thread_id: str | None = None
     attempts: list[AuditAttempt] = Field(default_factory=list)
 
 
@@ -293,7 +294,6 @@ class AuditAttempt(BaseModel):
     input_manifest_uri: str
     result_uri: str
     input_sha256: str
-    gateway_response_id: str | None = None
     error: str | None = None
     agent_runs: list[AgentRun] = Field(default_factory=list)
 
@@ -304,8 +304,8 @@ class AgentRun(BaseModel):
     agent: AuditAgentDefinition
     # ${findingsDir}/${dimension}/${scope}.findings.json
     result_uri: str
+    invocation_id: str | None = None
     status: AgentRunStatus = AgentRunStatus.PREPARED
-    gateway_response_id: str | None = None
     error: str | None = None
 
 

@@ -11,9 +11,9 @@ INSERT OR IGNORE INTO agent_definitions
     (agent_id, version, enabled, definition)
 VALUES (
     'content-reviewer',
-    '1.0.0',
+    '2.0.0',
     1,
-    '{"agent_id":"content-reviewer","version":"1.0.0","dimension":"content","scope":null,"agent_backend":"openclaw","agent_model_ref":"openclaw/audit-runtime","skill_ref":"docx-tech-architecture-audit","rule_pack_ref":"technical-architecture/review-rules.md","rule_pack_version":"1.0.0"}'
+    '{"agent_id":"content-reviewer","version":"2.0.0","dimension":"content","scope":null,"agent_backend":"google_adk","agent_model_ref":"deepseek/deepseek-v4-flash","skill_ref":"docx-tech-architecture-audit","rule_pack_ref":"technical-architecture/review-rules.md","rule_pack_version":"1.0.0"}'
 );
 
 INSERT OR IGNORE INTO review_type_agent_definitions
@@ -24,4 +24,4 @@ SELECT
     agent_definition_pk,
     0
 FROM agent_definitions
-WHERE agent_id = 'content-reviewer' AND version = '1.0.0';
+WHERE agent_id = 'content-reviewer' AND version = '2.0.0';

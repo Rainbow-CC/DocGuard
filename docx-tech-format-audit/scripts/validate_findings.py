@@ -229,7 +229,7 @@ def main() -> int:
         raise ValueError("findings must be an array")
     for index, raw in enumerate(result["findings"]):
         finding = require_fields(raw, FINDING_FIELDS, f"findings[{index}]")
-        if finding["schema_version"] != "finding-v1" or finding["agent_backend"] != "openclaw":
+        if finding["schema_version"] != "finding-v1" or finding["agent_backend"] != "google_adk":
             raise ValueError(f"findings[{index}] has an invalid fixed field")
         if finding["judgment"] not in JUDGMENTS or finding["severity"] not in SEVERITIES:
             raise ValueError(f"findings[{index}] has an invalid judgment or severity")

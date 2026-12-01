@@ -17,7 +17,7 @@ def test_review_type_registry_versions_definitions_and_task_freezes_snapshot(rev
     definition.rule_pack_ref = "overview-design/review-rules.md"
     definition.visual_policy = {"enabled": False}
     definition.agents[0].version = "1.0.1"
-    definition.agents[0].agent_backend = AgentBackend.STUB
+    definition.agents[0].agent_backend = AgentBackend.GOOGLE_ADK
     registry.register(definition)
 
     service = AuditTaskService(InMemoryTaskStore(), registry)
@@ -36,7 +36,7 @@ def test_review_type_registry_versions_definitions_and_task_freezes_snapshot(rev
     assert task.review_type is not None
     assert task.review_type.skill_ref == "docx-overview-design-audit"
     assert task.review_type.rule_pack_ref == "overview-design/review-rules.md"
-    assert task.agent_backend is AgentBackend.STUB
+    assert task.agent_backend is AgentBackend.GOOGLE_ADK
 
 
 def test_agents_are_registered_once_and_can_be_reused_by_review_types(

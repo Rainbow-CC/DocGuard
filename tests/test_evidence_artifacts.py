@@ -1,7 +1,7 @@
 import importlib
 import json
 from hashlib import sha256
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
@@ -20,7 +20,7 @@ def _task(technical_review_type) -> AuditTask:
         ),
         profile=technical_review_type.profile,
         review_type=technical_review_type,
-        agent_backend=AgentBackend.OPENCLAW,
+        agent_backend=AgentBackend.GOOGLE_ADK,
     )
 
 
@@ -100,7 +100,7 @@ def _result(task: AuditTask, attempt_id: str, quote: str = "故障恢复<=24小�
                     }
                 ],
                 "root_cause_key": "indicator:example",
-                "agent_backend": "openclaw",
+                "agent_backend": "google_adk",
             }
         ],
     }
@@ -118,7 +118,7 @@ def _write_bundle(root: Path, task: AuditTask, attempt_id: str) -> None:
 def test_artifact_validates_structured_evidence_and_projects_safe_view(
     tmp_path: Path, technical_review_type
 ) -> None:
-    artifacts = ArtifactStore(tmp_path, PurePosixPath("/docguard-results"))
+    artifacts = ArtifactStore(tmp_path)
     task = _task(technical_review_type)
     attempt = artifacts.prepare(task)
     task.attempts.append(attempt)
@@ -137,7 +137,7 @@ def test_artifact_validates_structured_evidence_and_projects_safe_view(
 
 
 def test_artifact_rejects_quote_not_in_evidence(tmp_path: Path, technical_review_type) -> None:
-    artifacts = ArtifactStore(tmp_path, PurePosixPath("/docguard-results"))
+    artifacts = ArtifactStore(tmp_path)
     task = _task(technical_review_type)
     attempt = artifacts.prepare(task)
     _write_bundle(tmp_path, task, attempt.attempt_id)
@@ -157,13 +157,13 @@ def test_artifact_rejects_quote_not_in_evidence(tmp_path: Path, technical_review
 def test_artifact_scans_multiple_final_files_and_ignores_temporary_files(
     tmp_path: Path, technical_review_type
 ) -> None:
-    artifacts = ArtifactStore(tmp_path, PurePosixPath("/docguard-results"))
+    artifacts = ArtifactStore(tmp_path)
     task = _task(technical_review_type)
     architecture = AuditAgentDefinition(
         agent_id="architecture-advisor",
         version="1.0.0",
         dimension="architecture",
-        agent_model_ref="openclaw/architect",
+        agent_model_ref="deepseek/deepseek-v4-flash",
         skill_ref="architecture-advisor",
         rule_pack_ref="technical-architecture/review-rules.md",
         rule_pack_version="1.0.0",
@@ -188,7 +188,7 @@ def test_evidence_api_returns_bundle_and_image(
     tmp_path: Path, monkeypatch, review_type_registry, technical_review_type
 ) -> None:
     api = importlib.import_module("docguard.api.app")
-    artifacts = ArtifactStore(tmp_path, PurePosixPath("/docguard-results"))
+    artifacts = ArtifactStore(tmp_path)
     store = InMemoryTaskStore()
     task = _task(technical_review_type)
     attempt = artifacts.prepare(task)

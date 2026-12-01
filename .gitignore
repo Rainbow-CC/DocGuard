@@ -12,12 +12,11 @@ deploy/.env
 deploy/runtime/
 .idea/
 .jbeval/
-doc-audit-integrate-skill/.obsidian/
-doc-audit-integrate-skill.zip
+docx-tech-architecture-audit/.obsidian/
+docx-tech-architecture-audit.zip
 README.pdf
 tools/manual-test.md
 tools/test.json
-tools/openclaw-monitor-script.txt
 /review-tmp/
 
 # Local design drafts and generated previews

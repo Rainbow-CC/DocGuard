@@ -4,7 +4,7 @@ import hashlib
 import logging
 import re
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi import UploadFile
@@ -43,28 +43,26 @@ class StoredUpload:
 
     @property
     def source_uri(self) -> str:
-        return f"file://{self.agent_path}"
+        return Path(self.agent_path).resolve().as_uri()
 
 
 class UploadStorage:
-    """Stores DOCX uploads outside OpenClaw state and returns an agent-visible Linux path."""
+    """Stores DOCX uploads and returns a same-host file URI."""
 
     def __init__(
         self,
         write_root: Path | str,
-        agent_root: PurePosixPath | str,
         max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
     ) -> None:
         if max_upload_bytes <= 0:
             raise ValueError("max_upload_bytes must be positive")
         self.write_root = Path(write_root)
-        self.agent_root = PurePosixPath(agent_root)
         self.max_upload_bytes = max_upload_bytes
 
     @classmethod
     def from_environment(cls) -> UploadStorage:
         settings = Settings.from_environment()
-        return cls(settings.upload_write_root, settings.upload_agent_root, settings.upload_max_bytes)
+        return cls(settings.upload_write_root, max_upload_bytes=settings.upload_max_bytes)
 
     async def store_docx(self, agent_id: str, upload: UploadFile) -> StoredUpload:
         self._validate_agent_id(agent_id)
@@ -102,7 +100,7 @@ class UploadStorage:
             temporary_path.unlink(missing_ok=True)
             raise
 
-        agent_path = str(self.agent_root / agent_id / upload_id / "source.docx")
+        agent_path = str(final_path.resolve())
         stored = StoredUpload(
             upload_id=upload_id,
             agent_id=agent_id,

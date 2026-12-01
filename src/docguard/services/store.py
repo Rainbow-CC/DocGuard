@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -62,7 +63,7 @@ class SQLiteTaskStore:
 
     def create(self, task: AuditTask) -> AuditTask:
         payload = task.model_dump_json()
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             connection.execute(
                 """
                 INSERT INTO audit_tasks (task_id, created_at, updated_at, payload)
@@ -73,7 +74,7 @@ class SQLiteTaskStore:
         return task
 
     def get(self, task_id: str) -> AuditTask:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             row = connection.execute(
                 "SELECT payload FROM audit_tasks WHERE task_id = ?", (task_id,)
             ).fetchone()
@@ -82,7 +83,7 @@ class SQLiteTaskStore:
         return AuditTask.model_validate_json(row["payload"])
 
     def list(self) -> list[AuditTask]:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             rows = connection.execute("SELECT payload FROM audit_tasks").fetchall()
         return [AuditTask.model_validate_json(row["payload"]) for row in rows]
 
@@ -93,7 +94,7 @@ class SQLiteTaskStore:
             task.status = status
         task.error = error
         task.updated_at = datetime.now().astimezone()
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             cursor = connection.execute(
                 """
                 UPDATE audit_tasks

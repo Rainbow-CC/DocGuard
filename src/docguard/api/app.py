@@ -9,15 +9,13 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from docguard.domain.models import (
-    AgentBackend,
     CreateTaskRequest,
     TaskCreatedResponse,
-    TaskStatus,
     UploadDocumentResponse,
 )
 from docguard.logging_config import configure_logging
 from docguard.settings import Settings
-from docguard.services.action_chains import ActionChainUnavailableError, OpenClawActionChainExporter
+from docguard.services.action_chains import render_action_chain
 from docguard.services.profiles import ReviewTypeRegistry
 from docguard.services.store import SQLiteTaskStore
 from docguard.services.tasks import AuditTaskService
@@ -31,16 +29,15 @@ logger = logging.getLogger("docguard.api")
 store = SQLiteTaskStore(settings.database_path)
 review_types = ReviewTypeRegistry(store.database_path)
 service = AuditTaskService(store, review_types, settings=settings)
-action_chain_exporter = OpenClawActionChainExporter(service.artifacts)
 app = FastAPI(title="DocGuard", version="0.1.0")
 app.state.upload_storage = UploadStorage(
-    settings.upload_write_root, settings.upload_agent_root, settings.upload_max_bytes
+    settings.upload_write_root, max_upload_bytes=settings.upload_max_bytes
 )
 
 _WEB_ROOT = Path(__file__).parent
 app.mount("/static", StaticFiles(directory=_WEB_ROOT / "static"), name="static")
 templates = Jinja2Templates(directory=_WEB_ROOT / "templates")
-_DASHBOARD_ASSET_VERSION = "task-expand-v2"
+_DASHBOARD_ASSET_VERSION = "adk-native-v1"
 
 
 def get_upload_storage(request: Request) -> UploadStorage:
@@ -55,7 +52,7 @@ def dashboard(request: Request):
         name="dashboard.html",
         context={
             "dashboard_asset_version": _DASHBOARD_ASSET_VERSION,
-            "action_chain_export_enabled": action_chain_exporter.enabled,
+            "action_chain_export_enabled": settings.action_chain_export_enabled,
         },
     )
 
@@ -203,24 +200,25 @@ def download_task_report(task_id: str) -> Response:
 
 
 @app.get("/api/v1/tasks/{task_id}/action-chain.md")
-def download_task_action_chain(task_id: str) -> FileResponse:
-    """Export and download the full OpenClaw trajectory for development diagnostics."""
+def download_task_action_chain(task_id: str) -> Response:
+    if not settings.action_chain_export_enabled:
+        raise HTTPException(status_code=404, detail="Action chain export is disabled")
     try:
         task = store.get(task_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Task not found") from exc
-    try:
-        path = action_chain_exporter.download_path(task)
-    except ActionChainUnavailableError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    filename = f"docguard-action-chain-{task.task_id}.md"
-    logger.info("task.action_chain.downloaded task_id=%s filename=%s", task.task_id, filename)
-    return FileResponse(path, media_type="text/markdown", filename=filename)
+    content = render_action_chain(task, service.artifacts)
+    if content is None:
+        raise HTTPException(status_code=409, detail="ADK action chain is unavailable")
+    return Response(
+        content, media_type="text/markdown",
+        headers={"Content-Disposition": f'attachment; filename="docguard-action-chain-{task.task_id}.md"'},
+    )
 
 
 @app.post("/api/v1/tasks/{task_id}/collect")
 def collect_task(task_id: str):
-    """Internal worker hook to reconcile an artifact after an SSE interruption."""
+    """Internal worker hook to reconcile an artifact after worker execution."""
     logger.info("task.collect.requested task_id=%s", task_id)
     try:
         return service.collect(task_id)
@@ -228,22 +226,3 @@ def collect_task(task_id: str):
         raise HTTPException(status_code=404, detail="Task not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@app.post("/api/v1/tasks/{task_id}/continue")
-def continue_task(task_id: str, background_tasks: BackgroundTasks):
-    """Continue a disconnected OpenClaw attempt in the task's existing session."""
-    try:
-        task = store.get(task_id)
-        if task.status is not TaskStatus.COLLECTING:
-            raise ValueError(f"Task {task_id} is not collecting")
-        if task.agent_backend is not AgentBackend.OPENCLAW:
-            raise ValueError(f"Task {task_id} does not use the OpenClaw backend")
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Task not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-    background_tasks.add_task(service.continue_collecting, task_id)
-    logger.info("task.continue.requested task_id=%s", task_id)
-    return {"task_id": task_id, "status": "collecting"}
