@@ -126,7 +126,7 @@ flowchart LR
 
 ## 技术架构
 
-完整执行路径、配置来源和产物说明见 [DocGuard 当前审核设计](docs/current-audit-design.md)。
+完整执行路径、配置来源和产物说明见 [DocGuard 当前审核设计](docs/adk-audit-design.md)。
 
 DOCX 上传 → 本机 Python 预处理 → Google ADK 审核 → 证据校验 → Markdown 报告
 
