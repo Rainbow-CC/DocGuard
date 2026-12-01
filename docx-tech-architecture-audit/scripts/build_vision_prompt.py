@@ -8,6 +8,7 @@ from pathlib import Path
 PLACEHOLDER = "<PASTE architecture-facts.schema.json HERE>"
 
 
+# 将视觉分析模板和输出契约组合成提示词文件。
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--template", type=Path, required=True)

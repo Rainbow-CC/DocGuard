@@ -7,6 +7,7 @@ from docguard.domain.models import AuditTask
 from docguard.services.artifacts import ArtifactStore
 
 
+# 将最近一次执行中各 Agent 的工具调用记录渲染为 Markdown。
 def render_action_chain(task: AuditTask, artifacts: ArtifactStore) -> str | None:
     if not task.attempts:
         return None

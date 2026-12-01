@@ -1,4 +1,4 @@
-"""Run one document specialist directly through Google ADK."""
+"""通过 Google ADK 执行单个文档审核 Agent，并将校验后的结论保存为本轮产物。"""
 
 from __future__ import annotations
 
@@ -17,11 +17,15 @@ from docguard.services.artifacts import ArtifactStore, ArtifactValidationError
 from docguard.settings import Settings
 
 logger = logging.getLogger("docguard.adk")
-_APP_NAME = "docguard"
+ADK_APP_NAME = "docguard"
 _FORMAT_SKILL = "docx-tech-format-audit"
 
 
 def _flatten_format_items(items: list[dict], sections: tuple[str, ...] = ()) -> list[dict]:
+    """按原有顺序展开格式审查的章节树，便于工具分页读取。
+
+    每条记录保留父章节标题路径。递归调用通过 `sections` 传递当前层级的祖先标题。
+    """
     records = []
     for item in items:
         records.append(
@@ -38,20 +42,33 @@ def _flatten_format_items(items: list[dict], sections: tuple[str, ...] = ()) -> 
 
 
 class DocGuardAdk:
+    """将任务配置、文档证据和结果存储接入单次 ADK 执行。"""
+
     def __init__(self, settings: Settings, artifacts: ArtifactStore) -> None:
+        """保存 Skill 根目录、单次执行超时和产物存储，供各次 Agent 运行使用。"""
         self.skill_root = settings.skill_root.resolve()
         self.timeout = settings.adk_timeout_seconds
+        self.session_db = settings.adk_session_db
         self.artifacts = artifacts
 
     def run(self, task: AuditTask, attempt: AuditAttempt, run: AgentRun) -> None:
+        """为任务线程池提供同步入口，在独立事件循环中执行指定的 AgentRun。
+
+        审核结论通过产物存储交付。执行异常由调用方记录到相应的 AgentRun。
+        """
         asyncio.run(self._run(task, attempt, run))
 
     async def _run(self, task: AuditTask, attempt: AuditAttempt, run: AgentRun) -> None:
+        """加载本轮 Skill 和证据，构建带有专用工具的 Agent，并驱动 ADK 会话。
+
+        `task` 标识审核任务，`attempt` 标识执行轮次，`run` 指定审核维度、范围和 Agent 配置。
+        成功条件是工具已校验并保存结论，Runner 结束时仍未提交会抛出异常。
+        """
         from google.adk.agents import LlmAgent
         from google.adk.agents.run_config import RunConfig
         from google.adk.models.lite_llm import LiteLlm
         from google.adk.runners import Runner
-        from google.adk.sessions import InMemorySessionService
+        from google.adk.sessions.sqlite_session_service import SqliteSessionService
         from google.adk.skills import load_skill_from_dir
         from google.adk.tools import FunctionTool
         from google.adk.tools.skill_toolset import SkillToolset
@@ -119,11 +136,14 @@ class DocGuardAdk:
                 *evidence["blocks"],
                 *candidates,
             ]
+        # 工具闭包绑定本轮证据、提交状态和产物路径。并行运行各自持有一份状态。
         submitted = False
         loaded_skill = False
         loaded_resources: set[str] = set()
         read_through = 0
 
+        # 从 offset 返回一页证据，同时限制记录条数和序列化体积。
+        # 调用方用 next_offset 继续读取，返回 None 表示已到末页。
         def read_audit_input(offset: int = 0) -> dict:
             """Read consecutive evidence records from offset; follow next_offset until null."""
             nonlocal read_through
@@ -138,10 +158,13 @@ class DocGuardAdk:
                 page.append(record)
                 size += record_size
             end = offset + len(page)
+            # 只累计连续读取的区间，避免跳到末页后被视为已读完全部证据。
             if offset <= read_through:
                 read_through = max(read_through, end)
             return {"records": page, "next_offset": end if end < len(records) else None}
 
+        # 按候选图片 ID 读取预处理阶段已生成的视觉分析结果。
+        # visuals 只包含本轮已发现分析产物的候选图，缺少产物时返回工具错误。
         def read_visual_facts(image_id: str) -> dict:
             """Read the application-generated visual response for a listed candidate image."""
             path = visuals.get(image_id)
@@ -150,6 +173,8 @@ class DocGuardAdk:
             payload = json.loads(path.read_text(encoding="utf-8"))
             return {"image_id": image_id, "content": payload["content"]}
 
+        # 规则加载和连续证据读取均完成后，才校验结论及其引用并写入本轮产物。
+        # 空列表是有效结论。首次成功后，重复提交会返回已有提交状态。
         def submit_findings(findings: list[dict[str, Any]]) -> dict:
             """Validate and save the final findings array, which may be empty."""
             nonlocal submitted
@@ -187,6 +212,7 @@ class DocGuardAdk:
             return {"status": "accepted", "count": len(validated)}
 
         def record_tool_result(tool, args, tool_context, tool_response):
+            """在工具成功返回后记录本轮已加载的 Skill 和必读资源，供提交阶段检查。"""
             nonlocal loaded_skill
             if isinstance(tool_response, dict) and "error" not in tool_response:
                 if tool.name == "load_skill" and args.get("skill_name") == skill_ref:
@@ -221,10 +247,12 @@ class DocGuardAdk:
             tools=tools,
             after_tool_callback=record_tool_result,
         )
-        sessions = InMemorySessionService()
-        session = await sessions.create_session(app_name=_APP_NAME, user_id=task.task_id)
+        self.session_db.parent.mkdir(parents=True, exist_ok=True)
+        sessions = SqliteSessionService(db_path=str(self.session_db))
+        session = await sessions.create_session(app_name=ADK_APP_NAME, user_id=task.task_id)
+        run.session_id = session.id
         trace = work / f"{run.agent.artifact_stem}.adk-tools.jsonl"
-        async with Runner(agent=agent, app_name=_APP_NAME, session_service=sessions) as runner:
+        async with Runner(agent=agent, app_name=ADK_APP_NAME, session_service=sessions) as runner:
             async with asyncio.timeout(self.timeout):
                 events = runner.run_async(
                     user_id=task.task_id,

@@ -27,6 +27,7 @@ logger = logging.getLogger("docguard.tasks")
 
 
 class AuditTaskService:
+    # 装配任务编排所需的注册表、存储、预处理和 ADK 执行器。
     def __init__(
         self,
         store: TaskStore,
@@ -44,6 +45,7 @@ class AuditTaskService:
         self.preprocessor = preprocessor or NativeDocxPreprocessor(settings)
         self.adk_model = settings.adk_model
 
+    # 校验审核配置并创建待执行任务，固化本轮使用的 Agent 和模型。
     def create(self, request: CreateTaskRequest) -> AuditTask:
         review_type = self.review_types.get(request.review_type_id)
         agents = review_type.resolved_agents()
@@ -51,6 +53,7 @@ class AuditTaskService:
             raise KeyError(f"Review type {request.review_type_id} has no registered agents")
         if any(agent.agent_backend != AgentBackend.GOOGLE_ADK for agent in agents):
             raise KeyError(f"Review type {request.review_type_id} requires an ADK agent definition")
+        # 创建任务时固化实际使用的 Agent 和模型，后台执行直接使用这份配置。
         review_type.agents = [
             agent.model_copy(update={"agent_model_ref": self.adk_model}) for agent in agents
         ]
@@ -71,6 +74,7 @@ class AuditTaskService:
         )
         return created
 
+    # 为排队任务执行预处理、并行审核和结果收集。
     def run(self, task_id: str) -> AuditTask:
         task = self.store.get(task_id)
         if task.status is not TaskStatus.QUEUED:
@@ -92,6 +96,7 @@ class AuditTaskService:
                 self._set_attempt_status(attempt, AttemptStatus.FAILED, str(exc))
             return self.store.update(task, status=TaskStatus.FAILED, error=str(exc))
 
+    # 以磁盘中的结果为准核对本轮状态，结果齐全时生成报告。
     def collect(self, task_id: str, attempt_id: str | None = None) -> AuditTask:
         """Reconcile a durable agent result after a local run."""
         task = self.store.get(task_id)
@@ -110,6 +115,7 @@ class AuditTaskService:
             )
             self._set_attempt_status(attempt, AttemptStatus.FAILED, str(exc))
             return self.store.update(task, status=TaskStatus.FAILED, error=str(exc))
+        # 以通过校验的结果文件为准。即使执行阶段报错，只要结果齐全仍可生成报告。
         if len(results) < len(attempt.agent_runs):
             completed_stems = {
                 f"{result.dimension}.{result.scope}" if result.scope else result.dimension
@@ -161,6 +167,7 @@ class AuditTaskService:
         )
         return completed
 
+    # 重新收集处于收集中且已创建执行轮次的任务。
     def collect_pending(self) -> list[AuditTask]:
         """Hook for a recurring worker; safe to call repeatedly."""
         reconciled: list[AuditTask] = []
@@ -169,6 +176,7 @@ class AuditTaskService:
                 reconciled.append(self.collect(task.task_id))
         return reconciled
 
+    # 更新执行轮次状态和时间戳，按需覆盖已有错误。
     @staticmethod
     def _set_attempt_status(
         attempt: AuditAttempt, status: AttemptStatus, error: str | None | object = _UNSET
@@ -178,6 +186,7 @@ class AuditTaskService:
             attempt.error = error
         attempt.updated_at = datetime.now().astimezone()
 
+    # 更新单个 AgentRun 状态，按需保留此前记录的错误。
     @staticmethod
     def _set_agent_run_status(
         run: AgentRun, status: AgentRunStatus, error: str | None | object = _UNSET
@@ -186,10 +195,12 @@ class AuditTaskService:
         if error is not _UNSET:
             run.error = error
 
+    # 有界并行执行本轮 Agent，并汇总各自的失败信息。
     def _dispatch_agent_runs(self, task: AuditTask, attempt: AuditAttempt) -> None:
         if not attempt.agent_runs:
             raise ValueError("Review type has no registered audit agents")
 
+        # 单个 Agent 失败时仍等待其余 Agent 结束，再统一核对本轮结果。
         with ThreadPoolExecutor(max_workers=min(len(attempt.agent_runs), 8)) as executor:
             futures = {}
             for run in attempt.agent_runs:
@@ -211,6 +222,7 @@ class AuditTaskService:
         errors = [run.error for run in attempt.agent_runs if run.error]
         attempt.error = "; ".join(errors) if errors else None
 
+    # 选择指定执行轮次，省略 ID 时使用最近一次。
     @staticmethod
     def _attempt(task: AuditTask, attempt_id: str | None) -> AuditAttempt:
         if not task.attempts:

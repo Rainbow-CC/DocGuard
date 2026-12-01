@@ -11,6 +11,7 @@ services:
       DOCGUARD_UPLOAD_WRITE_ROOT: /var/lib/docguard/uploads
       DOCGUARD_LOG_FILE: /var/lib/docguard/logs/docguard.log
       DOCGUARD_ADK_MODEL: ${DOCGUARD_ADK_MODEL:-deepseek/deepseek-v4-flash}
+      DOCGUARD_ADK_SESSION_DB: /var/lib/docguard/adk-sessions.db
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
     volumes:

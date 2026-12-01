@@ -12,6 +12,7 @@ from pathlib import Path
 SQL_DIRECTORY = Path(__file__).with_name("sql")
 
 
+# 执行数据库初始化 SQL，并衔接旧数据库的配置迁移。
 def provision_database(database_path: Path | str) -> list[str]:
     """Create or upgrade a database using the checked-in operations scripts."""
 
@@ -30,6 +31,7 @@ def provision_database(database_path: Path | str) -> list[str]:
     return [script.name for script in scripts]
 
 
+# 将旧审核类型内嵌的 Agent 定义迁移至独立版本表及绑定关系。
 def _upgrade_legacy_embedded_agents(connection: sqlite3.Connection) -> None:
     """Move pre-agent-table JSON definitions during an operations-led upgrade."""
 
@@ -72,6 +74,7 @@ def _upgrade_legacy_embedded_agents(connection: sqlite3.Connection) -> None:
         )
 
 
+# 重建审核类型与独立 Agent 定义之间的分配关系。
 def _replace_agent_assignments(
     connection: sqlite3.Connection, review_type_id: str, review_type_version: str, agents: list[object]
 ) -> None:
@@ -113,6 +116,7 @@ def _replace_agent_assignments(
         )
 
 
+# 解析数据库初始化命令行参数并启动初始化。
 def main() -> None:
     parser = argparse.ArgumentParser(description="Provision a DocGuard SQLite database")
     parser.add_argument("--database-path", type=Path, required=True)

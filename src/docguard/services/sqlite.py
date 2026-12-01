@@ -6,6 +6,7 @@ import sqlite3
 from pathlib import Path
 
 
+# 打开已初始化的 SQLite 数据库，避免错误路径静默创建空库。
 def connect_existing_database(database_path: Path | str, *, timeout: float) -> sqlite3.Connection:
     """Open an already-provisioned SQLite database in read/write mode."""
 

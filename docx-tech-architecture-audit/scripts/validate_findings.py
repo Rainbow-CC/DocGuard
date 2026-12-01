@@ -39,6 +39,7 @@ CATEGORIES = {"一致性", "可用性", "部署", "安全", "数据流", "可读
 REF_FIELDS = {"evidence_id", "role", "quote", "explanation", "selector", "region"}
 
 
+# 读取 UTF-8 JSON 文件，作为契约校验的输入。
 def load_json(path: Path) -> object:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -46,6 +47,7 @@ def load_json(path: Path) -> object:
         raise ValueError(f"cannot read JSON: {exc}") from exc
 
 
+# 检查记录是否包含指定的必填字段。
 def require_fields(value: object, fields: set[str], label: str) -> dict[str, object]:
     if not isinstance(value, dict) or set(value) != fields:
         missing = fields - set(value) if isinstance(value, dict) else fields
@@ -54,10 +56,12 @@ def require_fields(value: object, fields: set[str], label: str) -> dict[str, obj
     return value
 
 
+# 统一文本表示，供证据摘录和原文匹配。
 def normalize(value: str) -> str:
     return " ".join(value.split())
 
 
+# 从证据块取出用于核对引用的文本。
 def block_content(block: dict[str, object]) -> str:
     if block.get("type") == "table":
         rows = block.get("rows", [])
@@ -71,6 +75,7 @@ def block_content(block: dict[str, object]) -> str:
     return str(block.get("text", ""))
 
 
+# 按标识索引证据块及候选图片。
 def build_evidence_index(payload: object) -> dict[str, dict[str, object]]:
     if not isinstance(payload, dict) or not isinstance(payload.get("blocks"), list):
         raise ValueError("evidence bundle has no blocks array")
@@ -97,6 +102,7 @@ def build_evidence_index(payload: object) -> dict[str, dict[str, object]]:
     return indexed
 
 
+# 检查表格选择器引用的表头和目标行。
 def validate_selector(selector: object, evidence_id: str, block: dict[str, object]) -> None:
     if not isinstance(selector, dict) or set(selector) - {"row_match", "columns"}:
         raise ValueError(f"selector has invalid fields for {evidence_id}")
@@ -129,6 +135,7 @@ def validate_selector(selector: object, evidence_id: str, block: dict[str, objec
             raise ValueError(f"selector must match exactly one table row: {evidence_id}")
 
 
+# 验证图片选区的归一化坐标及边界。
 def validate_region(region: object, evidence_id: str) -> None:
     fields = {"x", "y", "width", "height"}
     if not isinstance(region, dict) or set(region) != fields:
@@ -142,6 +149,7 @@ def validate_region(region: object, evidence_id: str) -> None:
         raise ValueError(f"region must stay within the image bounds for {evidence_id}")
 
 
+# 核对单条引用的目标、摘录和定位信息。
 def validate_evidence_ref(ref: dict[str, object], label: str, indexed: dict[str, dict[str, object]]) -> None:
     evidence_id = str(ref["evidence_id"])
     item = indexed.get(evidence_id)
@@ -163,6 +171,7 @@ def validate_evidence_ref(ref: dict[str, object], label: str, indexed: dict[str,
         validate_selector(ref["selector"], evidence_id, item)
 
 
+# 校验结论文件及其证据引用，输出校验结果。
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--manifest", required=True, type=Path)

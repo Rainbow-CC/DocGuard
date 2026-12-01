@@ -16,6 +16,7 @@ from docguard.domain.models import (
 from docguard.logging_config import configure_logging
 from docguard.settings import Settings
 from docguard.services.action_chains import render_action_chain
+from docguard.services.adk import ADK_APP_NAME
 from docguard.services.profiles import ReviewTypeRegistry
 from docguard.services.store import SQLiteTaskStore
 from docguard.services.tasks import AuditTaskService
@@ -37,13 +38,15 @@ app.state.upload_storage = UploadStorage(
 _WEB_ROOT = Path(__file__).parent
 app.mount("/static", StaticFiles(directory=_WEB_ROOT / "static"), name="static")
 templates = Jinja2Templates(directory=_WEB_ROOT / "templates")
-_DASHBOARD_ASSET_VERSION = "adk-native-v1"
+_DASHBOARD_ASSET_VERSION = "adk-events-v1"
 
 
+# 从应用状态获取上传存储，便于替换依赖。
 def get_upload_storage(request: Request) -> UploadStorage:
     return request.app.state.upload_storage
 
 
+# 渲染操作台并传入静态资源版本和导出开关。
 @app.get("/", include_in_schema=False)
 def dashboard(request: Request):
     """Serve the operator console while keeping the API usable independently."""
@@ -53,15 +56,19 @@ def dashboard(request: Request):
         context={
             "dashboard_asset_version": _DASHBOARD_ASSET_VERSION,
             "action_chain_export_enabled": settings.action_chain_export_enabled,
+            "adk_app_name": ADK_APP_NAME,
+            "adk_web_url": f"http://127.0.0.1:{settings.adk_web_port}/dev-ui/",
         },
     )
 
 
+# 提供用于探活的轻量接口。
 @app.get("/healthz")
 def healthcheck() -> dict[str, str]:
     return {"status": "ok"}
 
 
+# 列出已启用审核类型的公开字段，供表单选择。
 @app.get("/api/v1/review-types")
 def list_review_types():
     """Return the enabled, startup-loaded review products for the creation form."""
@@ -76,6 +83,7 @@ def list_review_types():
     ]
 
 
+# 保存任务配置并注册进程内后台审核回调。
 @app.post("/api/v1/tasks", response_model=TaskCreatedResponse, status_code=status.HTTP_202_ACCEPTED)
 def create_task(request: CreateTaskRequest, background_tasks: BackgroundTasks) -> TaskCreatedResponse:
     try:
@@ -83,6 +91,7 @@ def create_task(request: CreateTaskRequest, background_tasks: BackgroundTasks) -
     except KeyError as exc:
         logger.warning("task.create.rejected review_type_id=%s error=%s", request.review_type_id, exc)
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    # 后台回调随应用进程运行。SQLite 保存任务状态，进程重启后不会自动重放回调。
     background_tasks.add_task(service.run, task.task_id)
     logger.info("task.queued task_id=%s backend=%s", task.task_id, task.agent_backend.value)
     return TaskCreatedResponse(
@@ -92,12 +101,14 @@ def create_task(request: CreateTaskRequest, background_tasks: BackgroundTasks) -
     )
 
 
+# 按创建时间倒序返回任务，供操作台刷新。
 @app.get("/api/v1/tasks")
 def list_tasks():
     """List tasks newest first for the operator console."""
     return sorted(store.list(), key=lambda task: task.created_at, reverse=True)
 
 
+# 验证并保存上传的 DOCX，返回任务可引用的文件 URI。
 @app.post(
     "/api/v1/agents/{agent_id}/uploads",
     response_model=UploadDocumentResponse,
@@ -133,6 +144,7 @@ async def upload_document(
     )
 
 
+# 按 ID 查询已保存的任务状态和审核结果。
 @app.get("/api/v1/tasks/{task_id}")
 def get_task(task_id: str):
     try:
@@ -141,6 +153,7 @@ def get_task(task_id: str):
         raise HTTPException(status_code=404, detail="Task not found") from exc
 
 
+# 返回供操作台证据抽屉使用的证据数据。
 @app.get("/api/v1/tasks/{task_id}/evidence")
 def get_task_evidence(task_id: str):
     """Return the safe evidence bundle projection used by the review drawer."""
@@ -157,6 +170,7 @@ def get_task_evidence(task_id: str):
     return evidence
 
 
+# 按任务和图片 ID 返回证据包内的 PNG。
 @app.get("/api/v1/tasks/{task_id}/evidence/images/{image_id}")
 def get_task_evidence_image(task_id: str, image_id: str) -> FileResponse:
     try:
@@ -172,6 +186,7 @@ def get_task_evidence_image(task_id: str, image_id: str) -> FileResponse:
     return FileResponse(image_path, media_type="image/png")
 
 
+# 下载已生成的 Markdown 报告，并兼容中文文件名。
 @app.get("/api/v1/tasks/{task_id}/report.md")
 def download_task_report(task_id: str) -> Response:
     """Download the deterministic Markdown report for a completed task."""
@@ -199,6 +214,7 @@ def download_task_report(task_id: str) -> Response:
     )
 
 
+# 导出最近一次审核的 ADK 工具调用记录，受配置开关控制。
 @app.get("/api/v1/tasks/{task_id}/action-chain.md")
 def download_task_action_chain(task_id: str) -> Response:
     if not settings.action_chain_export_enabled:
@@ -216,6 +232,7 @@ def download_task_action_chain(task_id: str) -> Response:
     )
 
 
+# 尝试重新收集已落盘的审核结果。
 @app.post("/api/v1/tasks/{task_id}/collect")
 def collect_task(task_id: str):
     """Internal worker hook to reconcile an artifact after worker execution."""

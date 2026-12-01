@@ -8,6 +8,7 @@ from uuid import uuid4
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, HttpUrl, model_validator
 
 
+# 生成带本机时区的时间戳，供模型默认值使用。
 def _server_now() -> datetime:
     """Return the DocGuard server's local time as an offset-aware datetime."""
     return datetime.now().astimezone()
@@ -102,6 +103,7 @@ class ImageRegion(BaseModel):
     width: float = Field(gt=0, le=1)
     height: float = Field(gt=0, le=1)
 
+    # 验证归一化矩形的右边缘和下边缘仍在图片范围内。
     @model_validator(mode="after")
     def stays_inside_image(self) -> ImageRegion:
         if self.x + self.width > 1 or self.y + self.height > 1:
@@ -176,14 +178,17 @@ class Finding(BaseModel):
     agent_backend: AgentBackend
 
     # Compatibility accessors for the current renderer and deduplication code.
+    # 用旧接口名称读取当前的问题描述。
     @property
     def claim(self) -> str:
         return self.problem_description
 
+    # 用旧接口名称读取当前的修订建议。
     @property
     def recommendation(self) -> str:
         return self.revision_suggestion
 
+    # 用旧接口名称读取当前的完成标准。
     @property
     def acceptance_criteria(self) -> str:
         return self.completion_criteria
@@ -230,6 +235,7 @@ class AuditAgentDefinition(BaseModel):
     rule_pack_ref: str
     rule_pack_version: str
 
+    # 生成以审核维度及可选范围区分的产物文件名主干。
     @property
     def artifact_stem(self) -> str:
         return ".".join(part for part in (self.dimension, self.scope) if part)
@@ -250,6 +256,7 @@ class ReviewTypeDefinition(BaseModel):
     profile: AuditProfile
     agents: list[AuditAgentDefinition] = Field(default_factory=list)
 
+    # 返回审核类型实际绑定的 Agent 定义。
     def resolved_agents(self) -> list[AuditAgentDefinition]:
         """Return the Agent definitions registered for this review type."""
         return list(self.agents)
@@ -305,6 +312,7 @@ class AgentRun(BaseModel):
     # ${findingsDir}/${dimension}/${scope}.findings.json
     result_uri: str
     invocation_id: str | None = None
+    session_id: str | None = None
     status: AgentRunStatus = AgentRunStatus.PREPARED
     error: str | None = None
 

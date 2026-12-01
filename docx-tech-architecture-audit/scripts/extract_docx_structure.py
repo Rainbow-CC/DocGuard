@@ -58,10 +58,12 @@ REVISION_TAGS = {
 }
 
 
+# 判断当前修订视图是否应隐藏指定的 OOXML 节点。
 def is_hidden_by_revision(element: ET.Element, revision_mode: str) -> bool:
     return revision_mode == "accept" and element.tag in REMOVED_REVISION_TAGS
 
 
+# 沿 XML 树查找符合条件的可见节点，跳过当前修订视图隐藏的子树。
 def visible_descendants(element: ET.Element, tags: set[str], revision_mode: str):
     """Yield matching descendants that are visible after accepting revisions."""
     for child in element:
@@ -72,10 +74,12 @@ def visible_descendants(element: ET.Element, tags: set[str], revision_mode: str)
         yield from visible_descendants(child, tags, revision_mode)
 
 
+# 按当前修订视图提取节点中的可见文本。
 def text_of(element: ET.Element, revision_mode: str) -> str:
     """Extract visible Word text without VML/OLE implementation text."""
     fragments: list[str] = []
 
+    # 递归累计文本片段，遇到隐藏修订时跳过整棵子树。
     def visit(node: ET.Element) -> None:
         if is_hidden_by_revision(node, revision_mode):
             return
@@ -88,16 +92,19 @@ def text_of(element: ET.Element, revision_mode: str) -> str:
     return "".join(fragments).strip()
 
 
+# 读取段落上显式指定的 OOXML 样式 ID。
 def style_of(paragraph: ET.Element) -> str | None:
     style = paragraph.find("w:pPr/w:pStyle", NS)
     return style.get(f"{{{W}}}val") if style is not None else None
 
 
+# 读取 WordprocessingML 命名空间下的属性，允许节点缺失。
 def word_attr(element: ET.Element | None, name: str) -> str | None:
     """Read a WordprocessingML attribute without leaking namespace details."""
     return element.get(f"{{{W}}}{name}") if element is not None else None
 
 
+# 解析 OOXML 开关值，保留属性缺失和显式关闭的区别。
 def enabled(element: ET.Element | None) -> bool | None:
     """Interpret OOXML on/off values; an absent property remains unspecified."""
     if element is None:
@@ -105,16 +112,19 @@ def enabled(element: ET.Element | None) -> bool | None:
     return word_attr(element, "val") not in {"0", "false", "off"}
 
 
+# 将 OOXML 半点字号转换为磅。
 def half_points(element: ET.Element | None) -> float | None:
     value = word_attr(element, "val")
     return int(value) / 2 if value and value.isdigit() else None
 
 
+# 从颜色属性提取供格式审查使用的颜色值。
 def color_of(element: ET.Element | None) -> str | None:
     value = word_attr(element, "val")
     return None if value in (None, "auto") else value
 
 
+# 读取文本片段级格式属性，供后续样式合并使用。
 def parse_run_properties(properties: ET.Element | None) -> dict[str, object]:
     """Return only values explicitly declared by one rPr element.
 
@@ -162,6 +172,7 @@ def parse_run_properties(properties: ET.Element | None) -> dict[str, object]:
     return result
 
 
+# 读取段落级格式属性，供后续样式合并使用。
 def parse_paragraph_properties(properties: ET.Element | None) -> dict[str, object]:
     """Extract paragraph-level layout properties that are useful in template checks."""
     if properties is None:
@@ -193,12 +204,14 @@ def parse_paragraph_properties(properties: ET.Element | None) -> dict[str, objec
     return result
 
 
+# 读取段落属性中的大纲级别。
 def outline_level_of(properties: ET.Element | None) -> int | None:
     """Return a one-based Word outline level, if the property explicitly declares one."""
     value = word_attr(properties.find("w:outlineLvl", NS) if properties is not None else None, "val")
     return int(value) + 1 if value and value.isdigit() and 0 <= int(value) <= 8 else None
 
 
+# 将文档样式和默认格式整理为可查找的索引。
 def build_style_index(styles_xml: bytes | None) -> tuple[dict[str, dict[str, object]], dict[str, object]]:
     """Index paragraph styles and document defaults, retaining their OOXML inheritance."""
     if not styles_xml:
@@ -222,6 +235,7 @@ def build_style_index(styles_xml: bytes | None) -> tuple[dict[str, dict[str, obj
     return styles, defaults
 
 
+# 沿样式继承关系解析父样式与派生样式的应用顺序。
 def style_chain(style_id: str | None, styles: dict[str, dict[str, object]]) -> list[dict[str, object]]:
     """Return style ancestors first, protecting extraction from malformed cycles."""
     chain: list[dict[str, object]] = []
@@ -238,6 +252,7 @@ def style_chain(style_id: str | None, styles: dict[str, dict[str, object]]) -> l
     return list(reversed(chain))
 
 
+# 结合样式定义和段落内容识别标题级别。
 def heading_of(paragraph: ET.Element, styles: dict[str, dict[str, object]]) -> dict[str, object] | None:
     """Identify headings only from Word's explicit outline-level semantics.
 
@@ -255,6 +270,7 @@ def heading_of(paragraph: ET.Element, styles: dict[str, dict[str, object]]) -> d
     return {"level": level, "basis": "style_outline_level"} if level is not None else None
 
 
+# 合并继承样式和文本片段的直接格式，得到审查所用的有效属性。
 def resolved_run_format(
     paragraph: ET.Element,
     run: ET.Element,
@@ -278,6 +294,7 @@ def resolved_run_format(
     return values, sources
 
 
+# 按文档顺序遍历当前修订视图中可见的文本片段。
 def visible_runs(paragraph: ET.Element, revision_mode: str):
     """Yield text runs in document order, excluding accepted-away revisions."""
     if is_hidden_by_revision(paragraph, revision_mode):
@@ -289,6 +306,7 @@ def visible_runs(paragraph: ET.Element, revision_mode: str):
         yield from visible_runs(child, revision_mode)
 
 
+# 提取段落文本及其解析后的格式，供结构审查使用。
 def format_paragraph(
     paragraph: ET.Element,
     styles: dict[str, dict[str, object]],
@@ -316,6 +334,7 @@ def format_paragraph(
     return {"style_id": style_id, "heading": heading_of(paragraph, styles), "paragraph": paragraph_values, "runs": runs}
 
 
+# 按单元格提取表格中的文本和段落格式。
 def format_table(
     table: ET.Element,
     styles: dict[str, dict[str, object]],
@@ -335,6 +354,7 @@ def format_table(
     return formatted_rows
 
 
+# 读取段落格式块中的有效文本片段，其他块返回空列表。
 def formatting_block_runs(block: dict[str, object]) -> list[dict[str, object]]:
     """Return resolved text runs from one paragraph formatting block."""
     if block.get("type") != "paragraph":
@@ -343,12 +363,14 @@ def formatting_block_runs(block: dict[str, object]) -> list[dict[str, object]]:
     return [run for run in runs if isinstance(run, dict)] if isinstance(runs, list) else []
 
 
+# 确定格式证据引用的块索引，缺失时使用备用索引。
 def formatting_block_index(block: dict[str, object], fallback: int) -> int:
     """Return the source block index, with a safe fallback for malformed input."""
     value = block.get("block_index")
     return value if type(value) is int else fallback
 
 
+# 提取生成纯文本格式上下文所需的块文本。
 def formatting_block_text(block: dict[str, object]) -> str:
     """Join visible text runs from a paragraph formatting block."""
     return "".join(
@@ -358,6 +380,7 @@ def formatting_block_text(block: dict[str, object]) -> str:
     )
 
 
+# 将文本片段转换为格式审核上下文的记录。
 def context_run(run: dict[str, object]) -> dict[str, object]:
     """Keep the visible text and resolved font needed by text-only audits."""
     result: dict[str, object] = {"text": run.get("text", "")}
@@ -369,6 +392,7 @@ def context_run(run: dict[str, object]) -> dict[str, object]:
     return result
 
 
+# 将段落格式块转换为可被格式审核引用的文本节点。
 def context_text_node(block: dict[str, object], fallback_index: int) -> dict[str, object]:
     """Build one self-contained paragraph node without formatting provenance."""
     return {
@@ -380,6 +404,7 @@ def context_text_node(block: dict[str, object], fallback_index: int) -> dict[str
     }
 
 
+# 构造保留章节层级和文档块索引的纯文本格式上下文。
 def build_block_formatting_context(formatting: dict[str, object]) -> dict[str, object]:
     """Build an ordered, text-only document tree for self-contained auditing.
 
@@ -429,6 +454,7 @@ def build_block_formatting_context(formatting: dict[str, object]) -> dict[str, o
     }
 
 
+# 从样式定义中提取可用于识别标题的级别映射。
 def style_levels(styles_xml: bytes | None) -> dict[str, int]:
     if not styles_xml:
         return {}
@@ -444,6 +470,7 @@ def style_levels(styles_xml: bytes | None) -> dict[str, int]:
     return levels
 
 
+# 优先使用样式级别，再根据样式名或标题文本推断层级。
 def level_of(style: str | None, text: str, levels: dict[str, int]) -> int | None:
     if style in levels:
         return levels[style]
@@ -451,6 +478,7 @@ def level_of(style: str | None, text: str, levels: dict[str, int]) -> int | None
     return int(match.group(1)) if match else (1 if HEADING_RE.match(text) else None)
 
 
+# 按当前修订视图提取表格行与单元格文本。
 def table_rows(table: ET.Element, revision_mode: str) -> list[list[str]]:
     rows: list[list[str]] = []
     for row in table.findall("w:tr", NS):
@@ -462,6 +490,7 @@ def table_rows(table: ET.Element, revision_mode: str) -> list[list[str]]:
     return rows
 
 
+# 汇总文档的修订标记，供审查上下文记录。
 def revision_summary(root: ET.Element, revision_mode: str) -> dict[str, int | str]:
     return {
         "mode": revision_mode,
@@ -469,6 +498,7 @@ def revision_summary(root: ET.Element, revision_mode: str) -> dict[str, int | st
     }
 
 
+# 解析 DOCX 包内部的关系目标，得到可查找的部件路径。
 def package_path(target: str) -> str:
     path = PurePosixPath("word") / PurePosixPath(target.replace("\\", "/"))
     normal = PurePosixPath("/")
@@ -485,12 +515,14 @@ def package_path(target: str) -> str:
     return result
 
 
+# 推断提取部件的媒体类型。
 def content_type(name: str) -> str:
     return {".emf": "image/emf", ".wmf": "image/wmf"}.get(
         Path(name).suffix.lower(), mimetypes.guess_type(name)[0] or "application/octet-stream"
     )
 
 
+# 把 DOCX 包内的部件保存至提取目录。
 def copy_part(archive: zipfile.ZipFile, package: str, output_dir: Path) -> tuple[Path, bytes]:
     data = archive.read(package)
     destination = output_dir / Path(package).name
@@ -499,6 +531,7 @@ def copy_part(archive: zipfile.ZipFile, package: str, output_dir: Path) -> tuple
     return destination, data
 
 
+# 裁剪矢量图渲染结果的外围空白，突出实际绘图区域。
 def crop_vector_canvas(image, min_long_edge: int = MIN_VECTOR_RENDER_LONG_EDGE):
     """Remove the white office page around a vector preview and preserve a safety margin.
 
@@ -535,8 +568,10 @@ def crop_vector_canvas(image, min_long_edge: int = MIN_VECTOR_RENDER_LONG_EDGE):
     )
 
 
+# 通过独立 LibreOffice 配置将 EMF 或 WMF 预览转换为 PDF。
 def convert_vector_to_pdf(source: Path, destination: Path, soffice: str) -> tuple[bool, str]:
     """Convert a standalone EMF/WMF preview to PDF through LibreOffice Draw."""
+    # 每次转换使用独立配置目录，避免并发转换争用同一 LibreOffice 配置。
     with tempfile.TemporaryDirectory(prefix="docx-render-profile-") as profile:
         command = [
             soffice, "--headless", "--norestore", "--nolockcheck", "--nodefault", "--nofirststartwizard",
@@ -552,6 +587,7 @@ def convert_vector_to_pdf(source: Path, destination: Path, soffice: str) -> tupl
     return False, (completed.stderr or completed.stdout).strip().replace("\n", " ")
 
 
+# 按宿主平台选择 LibreOffice 默认命令，并查找 Windows 安装位置。
 def default_soffice() -> str:
     if os.name != "nt":
         return "soffice"
@@ -565,6 +601,7 @@ def default_soffice() -> str:
     return "soffice.com"
 
 
+# 用 PDFium 按指定 DPI 将 PDF 首页转成 PNG。
 def rasterize_pdf_windows(pdf: Path, target: Path, dpi: int) -> tuple[bool, str]:
     """Render in the extraction subprocess using the Windows PDFium wheel."""
     import pypdfium2 as pdfium
@@ -585,8 +622,10 @@ def rasterize_pdf_windows(pdf: Path, target: Path, dpi: int) -> tuple[bool, str]
     return True, ""
 
 
+# 按宿主平台选择 PDF 渲染器，将首页按指定 DPI 转成 PNG。
 def rasterize_pdf(pdf: Path, target: Path, pdftoppm: str, dpi: int) -> tuple[bool, str]:
     """Render the first PDF page using the renderer for the host OS."""
+    # Windows 用 Python 包提供 PDF 渲染能力，Linux 沿用 Poppler 命令行工具。
     if os.name == "nt":
         return rasterize_pdf_windows(pdf, target, dpi)
     try:
@@ -605,6 +644,7 @@ def rasterize_pdf(pdf: Path, target: Path, pdftoppm: str, dpi: int) -> tuple[boo
     return False, (completed.stderr or completed.stdout).strip().replace("\n", " ")
 
 
+# PDF 转换失败时尝试用 LibreOffice 直接生成 PNG。
 def fallback_vector_png(source: Path, target: Path, soffice: str) -> tuple[bool, str]:
     """Use LibreOffice's PNG export only when the high-resolution path is unavailable."""
     with tempfile.TemporaryDirectory(prefix="docx-render-profile-") as profile:
@@ -625,6 +665,7 @@ def fallback_vector_png(source: Path, target: Path, soffice: str) -> tuple[bool,
     return False, (completed.stderr or completed.stdout).strip().replace("\n", " ")
 
 
+# 将可渲染媒体转换为审核使用的 PNG，并记录处理失败。
 def render_png(media: list[dict], output: Path, soffice: str, pdftoppm: str, vector_dpi: int, warnings: list[str]) -> None:
     try:
         from PIL import Image
@@ -682,6 +723,7 @@ def render_png(media: list[dict], output: Path, soffice: str, pdftoppm: str, vec
             warnings.append(f"{item['id']}: unsupported image format for PNG rendering: {source.name}")
 
 
+# 解析 DOCX 包及其关系，提取文档结构、媒体和格式数据。
 def extract(
     docx: Path,
     output: Path,
@@ -719,6 +761,7 @@ def extract(
         warnings: list[str] = []
         stack: list[dict] = []
 
+        # 解析图片关系，登记文档块可引用的图片及提取产物。
         def register_image(rid: str, block: dict) -> str | None:
             target = relationships.get(rid)
             if not target:
@@ -745,6 +788,7 @@ def extract(
                 item["chapter_ids"].append(block["chapter_id"])
             return image_id
 
+        # 解析嵌入对象关系并登记对应的提取产物。
         def register_ole(rid: str, object_element: ET.Element, block: dict, preview_ids: list[str]) -> str | None:
             target = relationships.get(rid)
             if not target:
@@ -849,6 +893,7 @@ def extract(
         }
 
 
+# 解析 DOCX 提取命令的参数并写出审核所需的结构数据。
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("docx", type=Path)

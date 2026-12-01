@@ -41,6 +41,7 @@ class StoredUpload:
     sha256: str
     agent_path: str
 
+    # 将已保存文档的路径转换为可传给任务的本地文件 URI。
     @property
     def source_uri(self) -> str:
         return Path(self.agent_path).resolve().as_uri()
@@ -49,6 +50,7 @@ class StoredUpload:
 class UploadStorage:
     """Stores DOCX uploads and returns a same-host file URI."""
 
+    # 配置上传发布根目录和单文件大小上限。
     def __init__(
         self,
         write_root: Path | str,
@@ -59,11 +61,13 @@ class UploadStorage:
         self.write_root = Path(write_root)
         self.max_upload_bytes = max_upload_bytes
 
+    # 根据环境配置创建上传存储。
     @classmethod
     def from_environment(cls) -> UploadStorage:
         settings = Settings.from_environment()
         return cls(settings.upload_write_root, max_upload_bytes=settings.upload_max_bytes)
 
+    # 流式接收 DOCX，完成大小与内容校验后发布文件。
     async def store_docx(self, agent_id: str, upload: UploadFile) -> StoredUpload:
         self._validate_agent_id(agent_id)
         filename = self._validate_filename(upload.filename)
@@ -94,6 +98,7 @@ class UploadStorage:
             if signature != b"PK\x03\x04":
                 raise UploadValidationError("Uploaded file is not a DOCX ZIP container")
 
+            # 校验通过后再发布到最终路径，避免审核任务读到尚未完成的上传。
             temporary_path.replace(final_path)
         except Exception:
             logger.exception("upload.store_failed agent_id=%s filename=%s", agent_id, filename)
@@ -118,11 +123,13 @@ class UploadStorage:
         )
         return stored
 
+    # 限制上传命名空间使用的 Agent 标识格式。
     @staticmethod
     def _validate_agent_id(agent_id: str) -> None:
         if not _AGENT_ID_PATTERN.fullmatch(agent_id):
             raise UploadValidationError("agent_id must contain only letters, digits, underscores, or hyphens")
 
+    # 仅接受 DOCX 基名，并拒绝包含 Windows 或 POSIX 路径分隔符的输入。
     @staticmethod
     def _validate_filename(filename: str | None) -> str:
         if not filename:
@@ -135,6 +142,7 @@ class UploadStorage:
             raise UploadValidationError("Only .docx files are accepted")
         return safe_name
 
+    # 检查请求声明的媒体类型是否允许作为 DOCX 上传。
     @staticmethod
     def _validate_content_type(content_type: str | None) -> None:
         if content_type and content_type not in _DOCX_CONTENT_TYPES:

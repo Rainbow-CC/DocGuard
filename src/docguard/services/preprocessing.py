@@ -26,12 +26,14 @@ class PreprocessingError(RuntimeError):
 
 
 class AuditPreprocessor(Protocol):
+    # 约定预处理器为指定任务和执行轮次生成审核输入。
     def prepare(self, task: AuditTask, attempt: AuditAttempt) -> None: ...
 
 
 class NoopPreprocessor:
     """Test seam for artifact-only unit tests."""
 
+    # 为只验证产物流程的测试提供空预处理实现。
     def prepare(self, task: AuditTask, attempt: AuditAttempt) -> None:
         return None
 
@@ -39,6 +41,7 @@ class NoopPreprocessor:
 class NativeDocxPreprocessor:
     """Build the same evidence bundle on Windows and Linux."""
 
+    # 绑定脚本目录、渲染器配置和可注入的视觉分析依赖。
     def __init__(
         self,
         settings: Settings,
@@ -51,12 +54,14 @@ class NativeDocxPreprocessor:
         self.vision_adapter = vision_adapter or QwenVisionAdapter()
         self.vision_cache = vision_cache or VisionResponseCache(settings.database_path)
 
+    # 从本地 DOCX 提取结构和图片，为本轮审核准备证据与可选视觉结果。
     def prepare(self, task: AuditTask, attempt: AuditAttempt) -> None:
         if task.review_type is None:
             raise PreprocessingError("Task has no frozen review type definition")
         uri = urlsplit(task.document.source_uri)
         if uri.scheme != "file" or uri.netloc not in {"", "localhost"}:
             raise PreprocessingError("DOCX source must be a local file URI")
+        # 按宿主平台解析文件 URI，兼容 Windows 盘符和经过百分号编码的路径。
         document = Path(url2pathname(uri.path))
         attempt_dir = self.write_root / task.task_id / attempt.attempt_id
         work = attempt_dir / "work"
@@ -99,7 +104,9 @@ class NativeDocxPreprocessor:
             )
             self._understand_images(task, attempt)
 
+    # 用应用的 Python 环境执行预处理脚本，并将启动或执行失败转换为预处理错误。
     def _script(self, name: str, *arguments: str | Path) -> None:
+        # 复用应用的 Python 环境，让 Windows 和 Linux 通过同一入口调用脚本。
         command = [sys.executable, "-X", "utf8", str(self.skill_root / "scripts" / name)]
         command.extend(map(str, arguments))
         try:
@@ -121,6 +128,7 @@ class NativeDocxPreprocessor:
         if completed.stderr.strip():
             logger.warning("preprocessing.script name=%s stderr=%s", name, completed.stderr.strip())
 
+    # 汇总候选渲染图的视觉分析结果，限制图片数量和并发量。
     def _understand_images(self, task: AuditTask, attempt: AuditAttempt) -> None:
         work = self.write_root / task.task_id / attempt.attempt_id / "work"
         prompt = (work / "vision-prompt.txt").read_text(encoding="utf-8")
@@ -133,6 +141,7 @@ class NativeDocxPreprocessor:
             )
         raw_dir.mkdir(exist_ok=True)
 
+        # 读取单张图片并通过缓存复用或生成视觉分析产物。
         def understand(image: Path) -> None:
             raw = raw_dir / f"{image.stem}.raw.txt"
             try:

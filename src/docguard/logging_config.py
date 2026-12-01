@@ -11,6 +11,7 @@ from docguard.settings import Settings
 class ExcludeTaskListAccessLogFilter(logging.Filter):
     """Suppress the dashboard's high-frequency task-list polling access log."""
 
+    # 从 Uvicorn 访问日志中过滤频繁的任务列表轮询请求。
     def filter(self, record: logging.LogRecord) -> bool:
         """Keep all access logs except GET requests for the task collection endpoint."""
         if record.name != "uvicorn.access" or len(record.args) < 3:
@@ -25,12 +26,14 @@ class ExcludeTaskListAccessLogFilter(logging.Filter):
         )
 
 
+# 为访问日志配置任务轮询过滤器。
 def _configure_access_log_filters() -> None:
     access_logger = logging.getLogger("uvicorn.access")
     if not any(isinstance(log_filter, ExcludeTaskListAccessLogFilter) for log_filter in access_logger.filters):
         access_logger.addFilter(ExcludeTaskListAccessLogFilter())
 
 
+# 根据环境配置初始化应用日志。
 def configure_logging(settings: Settings | None = None) -> None:
     """Emit DocGuard logs to the process console and a rotating UTF-8 log file."""
     _configure_access_log_filters()

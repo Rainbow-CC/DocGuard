@@ -126,6 +126,8 @@ flowchart LR
 
 ## 技术架构
 
+完整执行路径、配置来源和产物说明见 [DocGuard 当前审核设计](docs/current-audit-design.md)。
+
 DOCX 上传 → 本机 Python 预处理 → Google ADK 审核 → 证据校验 → Markdown 报告
 
 DocGuard 提取接受修订后的文本、表格、格式和最终可见图件，生成 `audit-context.md` 和 `audit-evidence.json`。普通图片由 Pillow 处理。Windows 使用 LibreOffice Draw 和 PDFium 将 EMF/WMF 渲染成 PNG，Linux 使用 LibreOffice Draw 和 Poppler。两条路径复用 300 DPI 配置和裁剪逻辑。

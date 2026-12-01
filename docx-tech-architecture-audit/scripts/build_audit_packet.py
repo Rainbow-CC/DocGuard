@@ -15,12 +15,14 @@ from pathlib import Path
 from typing import Any
 
 
+# 将结构块转成审核上下文可读的文本。
 def text_of(block: dict[str, Any]) -> str:
     if block.get("type") == "table":
         return "\n".join(" | ".join(str(cell) for cell in row) for row in block.get("rows", []))
     return str(block.get("text", "")).strip()
 
 
+# 提取结构块关联的图片标识。
 def image_ids_of(block: dict[str, Any], media: dict[str, dict[str, Any]]) -> list[str]:
     image_ids = list(block.get("image_ids", []))
     for object_id in block.get("embedded_object_ids", []):
@@ -28,10 +30,12 @@ def image_ids_of(block: dict[str, Any], media: dict[str, dict[str, Any]]) -> lis
     return list(dict.fromkeys(image_ids))
 
 
+# 转义单元格内容以保留 Markdown 表格结构。
 def markdown_cell(value: Any) -> str:
     return str(value).replace("|", "\\|").replace("\n", "<br>")
 
 
+# 将二维单元格数据渲染为 Markdown 表格。
 def table_markdown(rows: list[list[Any]]) -> str:
     if not rows:
         return "（空表）"
@@ -43,6 +47,7 @@ def table_markdown(rows: list[list[Any]]) -> str:
     return "\n".join(lines)
 
 
+# 从提取结果组织可引用的证据块和候选图片。
 def build_evidence(data: dict[str, Any]) -> dict[str, Any]:
     raw_blocks = data.get("blocks", [])
     chapters = [{**chapter, "chapter_number": number} for number, chapter in enumerate(data.get("chapters", []), start=1)]
@@ -104,6 +109,7 @@ def build_evidence(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# 将证据包渲染为供审核使用的 Markdown 上下文。
 def context_markdown(evidence: dict[str, Any]) -> str:
     revisions = evidence["revisions"]
     mode = {"accept": "接受修订后的最终视图", "all": "包含全部修订内容的历史视图"}.get(revisions.get("mode"), "未知")
@@ -135,6 +141,7 @@ def context_markdown(evidence: dict[str, Any]) -> str:
     for block in evidence["blocks"]:
         blocks_by_chapter.setdefault(block.get("chapter_id"), []).append(block)
 
+    # 按文档顺序渲染章节中的证据块。
     def render_blocks(blocks: list[dict[str, Any]]) -> None:
         for block in blocks:
             index = block["block_index"]
@@ -154,6 +161,7 @@ def context_markdown(evidence: dict[str, Any]) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+# 读取结构提取结果，输出审核上下文和证据 JSON。
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("structure", type=Path, help="extract_docx_structure.py 生成的内部结构文件")

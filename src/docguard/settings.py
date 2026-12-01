@@ -12,10 +12,12 @@ from dotenv import load_dotenv
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
+# 读取环境变量并去除两端空白，缺失时使用默认配置。
 def _env(name: str, default: str) -> str:
     return os.getenv(name, default).strip()
 
 
+# 将常见的真值字符串转换为布尔开关。
 def _enabled(name: str, default: bool = False) -> bool:
     return _env(name, str(default)).lower() in {"1", "true", "yes", "on"}
 
@@ -35,16 +37,22 @@ class Settings:
     soffice: str | None
     adk_model: str
     adk_timeout_seconds: float
+    adk_session_db: Path
+    adk_web_port: int
     qwen_api_key: str | None
     qwen_base_url: str
     qwen_vision_model: str
     action_chain_export_enabled: bool
 
+    # 汇总环境变量和默认值，构建应用运行配置。
     @classmethod
     def from_environment(cls) -> "Settings":
         # This also makes command-line tools and tests read the same .env as the ASGI app.
         load_dotenv(PROJECT_ROOT / ".env")
         runtime_root = PROJECT_ROOT / "data"
+        adk_session_db = Path(
+            _env("DOCGUARD_ADK_SESSION_DB", "data/adk-sessions.db")
+        ).expanduser()
         return cls(
             database_path=Path(_env("DOCGUARD_DATABASE_PATH", str(runtime_root / "docguard.sqlite3"))),
             log_level=_env("DOCGUARD_LOG_LEVEL", "INFO"),
@@ -57,6 +65,8 @@ class Settings:
             soffice=_env("DOCGUARD_SOFFICE", "") or None,
             adk_model=_env("DOCGUARD_ADK_MODEL", "deepseek/deepseek-v4-flash"),
             adk_timeout_seconds=float(_env("DOCGUARD_ADK_TIMEOUT_SECONDS", "900")),
+            adk_session_db=(PROJECT_ROOT / adk_session_db).resolve(),
+            adk_web_port=int(_env("DOCGUARD_ADK_WEB_PORT", "8001")),
             qwen_api_key=os.getenv("DASHSCOPE_API_KEY") or None,
             qwen_base_url=_env("DOCGUARD_QWEN_BASE_URL", "https://llm-qk9l4nr6p8kz0huk.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"),
             qwen_vision_model=_env("DOCGUARD_QWEN_VISION_MODEL", "qwen3.7-flash"),

@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from docguard.settings import Settings
+from docguard.settings import PROJECT_ROOT, Settings
 
 
 def test_settings_reads_runtime_paths_from_environment(monkeypatch, tmp_path: Path) -> None:
@@ -11,6 +11,9 @@ def test_settings_reads_runtime_paths_from_environment(monkeypatch, tmp_path: Pa
     monkeypatch.setenv("DOCGUARD_SOFFICE", "custom-soffice")
     monkeypatch.setenv("DOCGUARD_ADK_MODEL", "deepseek/test")
     monkeypatch.setenv("DOCGUARD_ADK_TIMEOUT_SECONDS", "30")
+    monkeypatch.setenv("DOCGUARD_ADK_SESSION_DB", "data/debug/sessions.db")
+    monkeypatch.setenv("DOCGUARD_ADK_WEB_PORT", "8113")
+    monkeypatch.chdir(tmp_path)
 
     settings = Settings.from_environment()
 
@@ -21,3 +24,5 @@ def test_settings_reads_runtime_paths_from_environment(monkeypatch, tmp_path: Pa
     assert settings.soffice == "custom-soffice"
     assert settings.adk_model == "deepseek/test"
     assert settings.adk_timeout_seconds == 30
+    assert settings.adk_session_db == PROJECT_ROOT / "data/debug/sessions.db"
+    assert settings.adk_web_port == 8113

@@ -10,12 +10,14 @@ from typing import Any
 KEYWORDS = ("架构", "部署", "网络", "拓扑", "数据流", "流程", "组件", "环境", "高可用", "安全")
 
 
+# 将文档块转为供索引显示的文本。
 def text_of(block: dict[str, Any]) -> str:
     if block.get("type") == "table":
         return "\n".join(" | ".join(str(cell) for cell in row) for row in block.get("rows", []))
     return str(block.get("text", "")).strip()
 
 
+# 读取文档结构并生成便于定位审核内容的索引。
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("structure", type=Path, help="extract_docx_structure.py 生成的 document-structure.json")
