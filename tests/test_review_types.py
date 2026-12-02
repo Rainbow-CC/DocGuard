@@ -1,12 +1,7 @@
 from hashlib import sha256
 import sqlite3
 
-from docguard.domain.models import (
-    AgentBackend,
-    AgentRouteDefinition,
-    CreateTaskRequest,
-    InputDocument,
-)
+from docguard.domain.models import AgentBackend, CreateTaskRequest, InputDocument
 from docguard.services.profiles import ReviewTypeRegistry
 from docguard.services.store import InMemoryTaskStore
 from docguard.services.tasks import AuditTaskService
@@ -22,22 +17,13 @@ def test_review_type_registry_versions_definitions_and_task_freezes_snapshot(rev
     definition.rule_pack_ref = "overview-design/review-rules.md"
     definition.visual_policy = {"enabled": False}
     definition.agents[0].version = "1.0.1"
-    definition.agent_routes = [
-        AgentRouteDefinition(
-            route_id="technical-audit/content-reviewer",
-            version="2.0.0",
-            agent_id=definition.agents[0].agent_id,
-            agent_version=definition.agents[0].version,
-            is_default=True,
-        )
-    ]
+    definition.agents[0].agent_backend = AgentBackend.GOOGLE_ADK
     registry.register(definition)
 
     service = AuditTaskService(InMemoryTaskStore(), registry)
     task = service.create(
         CreateTaskRequest(
             review_type_id="overview-design",
-            agent_backend=AgentBackend.STUB,
             document=InputDocument(
                 filename="overview.docx",
                 content_sha256=sha256(b"overview").hexdigest(),
@@ -50,7 +36,7 @@ def test_review_type_registry_versions_definitions_and_task_freezes_snapshot(rev
     assert task.review_type is not None
     assert task.review_type.skill_ref == "docx-overview-design-audit"
     assert task.review_type.rule_pack_ref == "overview-design/review-rules.md"
-    assert task.agent_backend is AgentBackend.STUB
+    assert task.agent_backend is AgentBackend.GOOGLE_ADK
 
 
 def test_agents_are_registered_once_and_can_be_reused_by_review_types(
@@ -65,12 +51,6 @@ def test_agents_are_registered_once_and_can_be_reused_by_review_types(
     second.version = "1.0.0"
     second.display_name = "概要设计审核"
     second.agents = [shared_agent]
-    second.agent_routes = [
-        route
-        for route in second.agent_routes
-        if route.agent_id == shared_agent.agent_id
-        and route.agent_version == shared_agent.version
-    ]
     registry.register(second)
 
     with sqlite3.connect(database_path) as connection:
@@ -83,7 +63,7 @@ def test_agents_are_registered_once_and_can_be_reused_by_review_types(
         ).fetchone()[0]
 
     assert agent_count == 1
-    assert assignments == 3
+    assert assignments == 2
     assert registry.get("overview-design").agents == [shared_agent]
 
 
@@ -115,4 +95,4 @@ def test_registry_migrates_legacy_embedded_agent_definitions(
 
     assert registry.get("legacy-review").agents == technical_review_type.agents
     with sqlite3.connect(database_path) as connection:
-        assert connection.execute("SELECT COUNT(*) FROM agent_definitions").fetchone()[0] == 2
+        assert connection.execute("SELECT COUNT(*) FROM agent_definitions").fetchone()[0] == 1

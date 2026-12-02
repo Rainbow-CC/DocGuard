@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 
-SCRIPT = Path(__file__).parents[1] / "doc-audit-integrate-skill" / "scripts" / "validate_findings.py"
+SCRIPT = Path(__file__).parents[1] / "docx-tech-architecture-audit" / "scripts" / "validate_findings.py"
 
 
 def _manifest() -> dict[str, object]:
@@ -32,22 +32,10 @@ def _manifest() -> dict[str, object]:
                     "version": "1.0.0",
                     "dimension": "content",
                     "scope": None,
+                    "agent_model_ref": "deepseek/deepseek-v4-flash",
                 }
             ],
         },
-        "agent_runs": [
-            {
-                "agent_id": "content-reviewer",
-                "dimension": "content",
-                "scope": None,
-                "execution_backend": "openclaw",
-                "runtime_binding": {
-                    "backend": "openclaw",
-                    "target_ref": "openclaw/audit-runtime",
-                    "model": None,
-                },
-            }
-        ],
     }
 
 
@@ -60,10 +48,7 @@ def _evidence() -> dict[str, object]:
             {
                 "block_index": 35,
                 "type": "table",
-                "rows": [
-                    ["系统全称", "补充说明", "系统简称"],
-                    ["数据中台", "", "数管平台"],
-                ],
+                "rows": [["系统全称", "系统简称"], ["数据中台", "数管平台"]],
             },
         ],
         "candidate_images": [{"image_id": "architecture"}],
@@ -86,7 +71,7 @@ def _result(evidence_id: str = "table:35", quote: str = "数据中台 | 数管�
         "scope": None,
         "producer_agent_id": "content-reviewer",
         "producer_agent_version": "1.0.0",
-        "producer_model_ref": "openclaw/audit-runtime",
+        "producer_model_ref": "deepseek/deepseek-v4-flash",
         "findings": [
             {
                 "finding_id": "fd_example",
@@ -115,25 +100,19 @@ def _result(evidence_id: str = "table:35", quote: str = "数据中台 | 数管�
                     }
                 ],
                 "root_cause_key": "example",
-                "agent_backend": "openclaw",
+                "agent_backend": "google_adk",
             }
         ],
     }
 
 
-def _run_validator(
-    tmp_path: Path, result: dict[str, object], manifest: dict[str, object] | None = None
-) -> subprocess.CompletedProcess[str]:
+def _run_validator(tmp_path: Path, result: dict[str, object]) -> subprocess.CompletedProcess[str]:
     paths = {
         "manifest": tmp_path / "input-manifest.json",
         "evidence": tmp_path / "audit-evidence.json",
         "input": tmp_path / "findings.partial.json",
     }
-    for name, payload in (
-        ("manifest", manifest if manifest is not None else _manifest()),
-        ("evidence", _evidence()),
-        ("input", result),
-    ):
+    for name, payload in (("manifest", _manifest()), ("evidence", _evidence()), ("input", result)):
         paths[name].write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     return subprocess.run(
         [
@@ -156,49 +135,6 @@ def test_preflight_accepts_exact_contiguous_table_quote(tmp_path: Path) -> None:
     completed = _run_validator(tmp_path, _result())
 
     assert completed.returncode == 0, completed.stderr
-
-
-def test_preflight_accepts_table_quote_that_omits_empty_cells(tmp_path: Path) -> None:
-    completed = _run_validator(tmp_path, _result(quote="数据中台 | 数管平台"))
-
-    assert completed.returncode == 0, completed.stderr
-
-
-def test_preflight_accepts_the_frozen_dsh_execution_backend(tmp_path: Path) -> None:
-    manifest = _manifest()
-    manifest["agent_runs"] = [
-        {
-            "agent_id": "content-reviewer",
-            "dimension": "content",
-            "scope": None,
-            "execution_backend": "dsh",
-            "runtime_binding": {
-                "backend": "dsh",
-                "target_ref": "dsh/sdk",
-                "model": "MiniMax-M3",
-            },
-        }
-    ]
-    result = _result()
-    findings = result["findings"]
-    assert isinstance(findings, list)
-    assert isinstance(findings[0], dict)
-    findings[0]["agent_backend"] = "dsh"
-    result["producer_model_ref"] = "MiniMax-M3"
-
-    completed = _run_validator(tmp_path, result, manifest)
-
-    assert completed.returncode == 0, completed.stderr
-
-
-def test_preflight_rejects_model_ref_from_logical_agent_instead_of_runtime(tmp_path: Path) -> None:
-    result = _result()
-    result["producer_model_ref"] = "MiniMax-M3"
-
-    completed = _run_validator(tmp_path, result)
-
-    assert completed.returncode == 2
-    assert "producer metadata does not match" in completed.stderr
 
 
 @pytest.mark.parametrize(

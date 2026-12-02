@@ -1,12 +1,12 @@
 import importlib
 import json
 from hashlib import sha256
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from docguard.domain.models import AgentBackend, AuditAgentDefinition, AuditTask, InputDocument
-from docguard.services.artifacts import ArtifactStore
+from docguard.services.artifacts import ArtifactStore, ArtifactValidationError
 from docguard.services.store import InMemoryTaskStore
 from docguard.services.tasks import AuditTaskService
 
@@ -20,7 +20,7 @@ def _task(technical_review_type) -> AuditTask:
         ),
         profile=technical_review_type.profile,
         review_type=technical_review_type,
-        agent_backend=AgentBackend.OPENCLAW,
+        agent_backend=AgentBackend.GOOGLE_ADK,
     )
 
 
@@ -35,10 +35,7 @@ def _bundle() -> dict[str, object]:
                 "block_index": 7,
                 "type": "table",
                 "chapter_id": "chapter-1",
-                "rows": [
-                    ["系统指标", "补充说明", "目标值"],
-                    ["允许系统数据丢失时间", "", "故障恢复<=24小时；"],
-                ],
+                "rows": [["系统指标", "目标值"], ["允许系统数据丢失时间", "故障恢复<=24小时；"]],
             },
         ],
         "candidate_images": [
@@ -70,11 +67,7 @@ def _result(task: AuditTask, attempt_id: str, quote: str = "故障恢复<=24小�
         "scope": agent.scope,
         "producer_agent_id": agent.agent_id,
         "producer_agent_version": agent.version,
-        "producer_model_ref": (
-            run.resolved_runtime_binding.model_ref
-            if run is not None
-            else f"{task.agent_backend.value}/audit-runtime"
-        ),
+        "producer_model_ref": agent.agent_model_ref,
         "findings": [
             {
                 "finding_id": "fd_example",
@@ -107,7 +100,7 @@ def _result(task: AuditTask, attempt_id: str, quote: str = "故障恢复<=24小�
                     }
                 ],
                 "root_cause_key": "indicator:example",
-                "agent_backend": "openclaw",
+                "agent_backend": "google_adk",
             }
         ],
     }
@@ -125,7 +118,7 @@ def _write_bundle(root: Path, task: AuditTask, attempt_id: str) -> None:
 def test_artifact_validates_structured_evidence_and_projects_safe_view(
     tmp_path: Path, technical_review_type
 ) -> None:
-    artifacts = ArtifactStore(tmp_path, PurePosixPath("/docguard-results"))
+    artifacts = ArtifactStore(tmp_path)
     task = _task(technical_review_type)
     attempt = artifacts.prepare(task)
     task.attempts.append(attempt)
@@ -143,68 +136,34 @@ def test_artifact_validates_structured_evidence_and_projects_safe_view(
     assert artifacts.evidence_image_path(task, "image-example").read_bytes() == b"PNG"
 
 
-def test_artifact_discards_finding_with_quote_not_in_evidence(
-    tmp_path: Path, technical_review_type, monkeypatch
-) -> None:
-    logged: list[tuple[str, tuple[object, ...]]] = []
-    monkeypatch.setattr(
-        "docguard.services.artifacts.logger.info",
-        lambda message, *args: logged.append((message, args)),
-    )
-    artifacts = ArtifactStore(tmp_path, PurePosixPath("/docguard-results"))
-    task = _task(technical_review_type)
-    attempt = artifacts.prepare(task)
-    _write_bundle(tmp_path, task, attempt.attempt_id)
-    result_path = tmp_path / task.task_id / attempt.attempt_id / "findings" / "content.findings.json"
-    payload = _result(task, attempt.attempt_id, quote="不存在的原文")
-    valid_finding = _result(task, attempt.attempt_id)["findings"][0]
-    valid_finding["finding_id"] = "fd_valid"
-    payload["findings"].append(valid_finding)
-    result_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-
-    result = artifacts.read_result(task, attempt)
-
-    assert result is not None
-    assert [finding.finding_id for finding in result.findings] == ["fd_valid"]
-    assert any(args[-2:] == (1, 1) for _, args in logged)
-
-
-def test_artifact_accepts_table_quote_that_omits_empty_cells(
-    tmp_path: Path, technical_review_type
-) -> None:
-    artifacts = ArtifactStore(tmp_path, PurePosixPath("/docguard-results"))
+def test_artifact_rejects_quote_not_in_evidence(tmp_path: Path, technical_review_type) -> None:
+    artifacts = ArtifactStore(tmp_path)
     task = _task(technical_review_type)
     attempt = artifacts.prepare(task)
     _write_bundle(tmp_path, task, attempt.attempt_id)
     result_path = tmp_path / task.task_id / attempt.attempt_id / "findings" / "content.findings.json"
     result_path.write_text(
-        json.dumps(
-            _result(
-                task,
-                attempt.attempt_id,
-                quote="允许系统数据丢失时间 | 故障恢复<=24小时；",
-            ),
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
+        json.dumps(_result(task, attempt.attempt_id, quote="不存在的原文"), ensure_ascii=False), encoding="utf-8"
     )
 
-    result = artifacts.read_result(task, attempt)
-
-    assert result is not None
-    assert len(result.findings) == 1
+    try:
+        artifacts.read_result(task, attempt)
+    except ArtifactValidationError as exc:
+        assert "Evidence quote is not present" in str(exc)
+    else:
+        raise AssertionError("Expected invalid quote to be rejected")
 
 
 def test_artifact_scans_multiple_final_files_and_ignores_temporary_files(
     tmp_path: Path, technical_review_type
 ) -> None:
-    artifacts = ArtifactStore(tmp_path, PurePosixPath("/docguard-results"))
+    artifacts = ArtifactStore(tmp_path)
     task = _task(technical_review_type)
     architecture = AuditAgentDefinition(
         agent_id="architecture-advisor",
         version="1.0.0",
         dimension="architecture",
-        agent_model_ref="openclaw/architect",
+        agent_model_ref="deepseek/deepseek-v4-flash",
         skill_ref="architecture-advisor",
         rule_pack_ref="technical-architecture/review-rules.md",
         rule_pack_version="1.0.0",
@@ -221,19 +180,15 @@ def test_artifact_scans_multiple_final_files_and_ignores_temporary_files(
 
     results = artifacts.read_results(task, attempt)
 
-    assert [result.dimension for result in results] == [
-        "architecture",
-        "content",
-        "structure",
-    ]
-    assert sum(len(result.findings) for result in results) == 3
+    assert [result.dimension for result in results] == ["architecture", "content"]
+    assert sum(len(result.findings) for result in results) == 2
 
 
 def test_evidence_api_returns_bundle_and_image(
     tmp_path: Path, monkeypatch, review_type_registry, technical_review_type
 ) -> None:
     api = importlib.import_module("docguard.api.app")
-    artifacts = ArtifactStore(tmp_path, PurePosixPath("/docguard-results"))
+    artifacts = ArtifactStore(tmp_path)
     store = InMemoryTaskStore()
     task = _task(technical_review_type)
     attempt = artifacts.prepare(task)

@@ -8,10 +8,7 @@ from uuid import uuid4
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, HttpUrl, model_validator
 
 
-DEFAULT_PROJECT_ID = "default"
-PROJECT_ID_PATTERN = r"^[a-z][a-z0-9-]{0,63}$"
-
-
+# 生成带本机时区的时间戳，供模型默认值使用。
 def _server_now() -> datetime:
     """Return the DocGuard server's local time as an offset-aware datetime."""
     return datetime.now().astimezone()
@@ -37,10 +34,11 @@ class AttemptStatus(StrEnum):
 
 
 class AgentBackend(StrEnum):
+    GOOGLE_ADK = "google_adk"
+    # Legacy values are accepted when reading historical records.
     STUB = "stub"
     OPENCLAW = "openclaw"
     LANGCHAIN = "langchain"
-    DSH = "dsh"
 
 
 class AgentRunStatus(StrEnum):
@@ -49,11 +47,6 @@ class AgentRunStatus(StrEnum):
     COLLECTING = "collecting"
     COMPLETED = "completed"
     FAILED = "failed"
-
-
-class ProjectStatus(StrEnum):
-    ACTIVE = "active"
-    ARCHIVED = "archived"
 
 
 class Severity(StrEnum):
@@ -110,6 +103,7 @@ class ImageRegion(BaseModel):
     width: float = Field(gt=0, le=1)
     height: float = Field(gt=0, le=1)
 
+    # 验证归一化矩形的右边缘和下边缘仍在图片范围内。
     @model_validator(mode="after")
     def stays_inside_image(self) -> ImageRegion:
         if self.x + self.width > 1 or self.y + self.height > 1:
@@ -131,7 +125,7 @@ class EvidenceRef(BaseModel):
 class Finding(BaseModel):
     """The JSON contract returned by an audit agent.
 
-    The Chinese field names mirror the OpenClaw skill contract.  The two
+    The Chinese field names mirror the Skill contract.  The two
     legacy aliases keep previously produced Finding payloads readable while
     ensuring new JSON schema/output uses the contract names.
 
@@ -146,7 +140,7 @@ class Finding(BaseModel):
     review_dimension: str
     judgment: FindingJudgment = Field(
         validation_alias=AliasChoices("judgment", "decision"),
-        description="审核判定，必须取 OpenClaw skill 定义的发现判定之一",
+        description="审核判定，必须取 Skill 定义的发现判定之一",
     )
     severity: Severity
     confidence: float = Field(ge=0, le=1)
@@ -184,14 +178,17 @@ class Finding(BaseModel):
     agent_backend: AgentBackend
 
     # Compatibility accessors for the current renderer and deduplication code.
+    # 用旧接口名称读取当前的问题描述。
     @property
     def claim(self) -> str:
         return self.problem_description
 
+    # 用旧接口名称读取当前的修订建议。
     @property
     def recommendation(self) -> str:
         return self.revision_suggestion
 
+    # 用旧接口名称读取当前的完成标准。
     @property
     def acceptance_criteria(self) -> str:
         return self.completion_criteria
@@ -207,7 +204,7 @@ class AuditProfile(BaseModel):
 
 
 class AuditAgentDefinition(BaseModel):
-    """Backend-neutral audit responsibilities and capability requirements.
+    """A versioned specialist that can be registered by one or more review types.
     !!![IMPORTANT] The manifest will be added to the prompt !!!
 
     Example::
@@ -217,8 +214,8 @@ class AuditAgentDefinition(BaseModel):
             version="1.0.0",
             dimension="architecture",       # Stable report category.
             scope="deployment",              # Optional category subdivision.
-            skill_set_ref="docx-architecture-advisor",
-            skill_set_version="1.0.0",
+            agent_model_ref="deepseek/deepseek-v4-flash",
+            skill_ref="docx-architecture-advisor",
             rule_pack_ref="technical-architecture/architecture-rules.md",
             rule_pack_version="1.0.0",
         )
@@ -232,68 +229,16 @@ class AuditAgentDefinition(BaseModel):
     version: str
     dimension: str = Field(pattern=r"^[a-z][a-z0-9-]*$")
     scope: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9-]*$")
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
-
-    skill_set_ref: str = Field(validation_alias=AliasChoices("skill_set_ref", "skill_ref"))
-    skill_set_version: str | None = None
+    agent_backend: AgentBackend = AgentBackend.GOOGLE_ADK
+    agent_model_ref: str
+    skill_ref: str
     rule_pack_ref: str
     rule_pack_version: str
 
-    @model_validator(mode="after")
-    def validate_skill_set_identity(self) -> "AuditAgentDefinition":
-        normalized = self.skill_set_ref.replace("\\", "/")
-        parts = normalized.split("/")
-        if (
-            normalized.startswith("/")
-            or ":" in normalized
-            or any(part in {"", ".", ".."} for part in parts)
-        ):
-            raise ValueError("skill_set_ref must be a safe relative path")
-        self.skill_set_ref = normalized
-        self.skill_set_version = self.skill_set_version or self.version
-        if (
-            "/" in self.skill_set_version
-            or "\\" in self.skill_set_version
-            or self.skill_set_version in {"", ".", ".."}
-        ):
-            raise ValueError("skill_set_version must be a single non-empty path segment")
-        return self
-
+    # 生成以审核维度及可选范围区分的产物文件名主干。
     @property
     def artifact_stem(self) -> str:
         return ".".join(part for part in (self.dimension, self.scope) if part)
-
-
-class AgentRouteDefinition(BaseModel):
-    """Backend-neutral route assigned to a logical audit Agent."""
-
-    route_id: str = Field(pattern=r"^[a-z][a-z0-9-/]*$")
-    version: str
-    agent_id: str = Field(pattern=r"^[a-z][a-z0-9-]*$")
-    agent_version: str
-    is_default: bool = True
-
-
-class AgentRuntimeBinding(BaseModel):
-    """Frozen execution snapshot resolved from a logical Agent route."""
-
-    route_id: str
-    route_version: str
-    route_config_version: str
-    backend: AgentBackend
-    target_ref: str
-    provider: str | None = None
-    model: str | None = None
-    profile: str | None = None
-
-    @property
-    def model_ref(self) -> str:
-        """Compatibility projection used by the existing artifact contract."""
-        return self.model or self.target_ref
-
-    @property
-    def runtime_config_ref(self) -> str | None:
-        return self.profile
 
 
 class ReviewTypeDefinition(BaseModel):
@@ -310,28 +255,11 @@ class ReviewTypeDefinition(BaseModel):
     visual_policy: dict[str, object] = Field(default_factory=dict)
     profile: AuditProfile
     agents: list[AuditAgentDefinition] = Field(default_factory=list)
-    agent_routes: list[AgentRouteDefinition] = Field(default_factory=list)
 
+    # 返回审核类型实际绑定的 Agent 定义。
     def resolved_agents(self) -> list[AuditAgentDefinition]:
         """Return the Agent definitions registered for this review type."""
         return list(self.agents)
-
-    def route_for(self, agent: AuditAgentDefinition) -> AgentRouteDefinition:
-        matches = [
-            route
-            for route in self.agent_routes
-            if route.agent_id == agent.agent_id and route.agent_version == agent.version
-        ]
-        if len(matches) == 1:
-            return matches[0]
-        if len(matches) > 1:
-            raise ValueError(f"Duplicate Agent routes for {agent.agent_id}@{agent.version}")
-        return AgentRouteDefinition(
-            route_id=f"technical-audit/{agent.agent_id}",
-            version="legacy-compat",
-            agent_id=agent.agent_id,
-            agent_version=agent.version,
-        )
 
 
 class InputDocument(BaseModel):
@@ -340,37 +268,14 @@ class InputDocument(BaseModel):
     source_uri: str
 
 
-class ProjectCreateRequest(BaseModel):
-    """The mutable business information captured when a project is registered."""
-
-    model_config = ConfigDict(str_strip_whitespace=True)
-
-    project_id: str = Field(pattern=PROJECT_ID_PATTERN)
-    name: str = Field(min_length=1, max_length=120)
-    description: str | None = Field(default=None, max_length=2_000)
-    owner: str | None = Field(default=None, max_length=120)
-    status: ProjectStatus = ProjectStatus.ACTIVE
-
-
-class Project(ProjectCreateRequest):
-    """A project to which document audit tasks are permanently associated."""
-
-    created_at: datetime = Field(default_factory=_server_now)
-    updated_at: datetime = Field(default_factory=_server_now)
-
-
 class CreateTaskRequest(BaseModel):
     document: InputDocument
     review_type_id: str = Field(min_length=1, pattern=r"^[a-z][a-z0-9-]*$")
-    # The default keeps older API clients safe while still guaranteeing that every
-    # newly created task has a project association.
-    project_id: str = Field(default=DEFAULT_PROJECT_ID, pattern=PROJECT_ID_PATTERN)
-    agent_backend: AgentBackend | None = None
+    agent_backend: Literal[AgentBackend.GOOGLE_ADK] | None = None
 
 
 class AuditTask(BaseModel):
     task_id: str = Field(default_factory=lambda: str(uuid4()))
-    project_id: str = Field(default=DEFAULT_PROJECT_ID, pattern=PROJECT_ID_PATTERN)
     status: TaskStatus = TaskStatus.QUEUED
     document: InputDocument
     profile: AuditProfile
@@ -383,7 +288,6 @@ class AuditTask(BaseModel):
     error: str | None = None
     findings: list[Finding] = Field(default_factory=list)
     report_markdown: str | None = None
-    checkpoint_thread_id: str | None = None
     attempts: list[AuditAttempt] = Field(default_factory=list)
 
 
@@ -397,8 +301,6 @@ class AuditAttempt(BaseModel):
     input_manifest_uri: str
     result_uri: str
     input_sha256: str
-    gateway_response_id: str | None = None
-    visual_review_mode: Literal["cached", "agent_direct", "disabled"] | None = None
     error: str | None = None
     agent_runs: list[AgentRun] = Field(default_factory=list)
 
@@ -407,43 +309,16 @@ class AgentRun(BaseModel):
     """One specialist execution inside an independently recoverable attempt."""
 
     agent: AuditAgentDefinition
-    # Optional only for persisted runs created before runtime bindings existed.
-    runtime_binding: AgentRuntimeBinding | None = None
     # ${findingsDir}/${dimension}/${scope}.findings.json
     result_uri: str
-    # Frozen at attempt preparation time.  It records the backend that actually
-    # executed this specialist even when a task-level backend override was used.
-    # ``None`` keeps persisted attempts created before this field readable.
-    execution_backend: AgentBackend | None = None
-    # A stable provider-neutral session key.  OpenClaw and DSH both use it to
-    # resume the same specialist without sharing a conversation with peers.
-    gateway_session_id: str | None = None
-    # Local worker directory used by process-backed gateways such as DSH.  This
-    # is deliberately distinct from the shared read-only attempt work bundle.
-    workspace_path: str | None = None
-    # Runtime-generated adapter configuration. It is not part of Agent identity.
-    runtime_patch_path: str | None = None
+    invocation_id: str | None = None
+    session_id: str | None = None
     status: AgentRunStatus = AgentRunStatus.PREPARED
-    gateway_response_id: str | None = None
     error: str | None = None
-
-    @property
-    def resolved_runtime_binding(self) -> AgentRuntimeBinding:
-        if self.runtime_binding is not None:
-            return self.runtime_binding
-        backend = self.execution_backend or AgentBackend.OPENCLAW
-        return AgentRuntimeBinding(
-            route_id=f"technical-audit/{self.agent.agent_id}",
-            route_version="legacy-compat",
-            route_config_version="legacy-compat",
-            backend=backend,
-            target_ref=f"{backend.value}/audit-runtime",
-        )
 
 
 class TaskCreatedResponse(BaseModel):
     task_id: str
-    project_id: str
     status: TaskStatus
     status_url: HttpUrl | str
 

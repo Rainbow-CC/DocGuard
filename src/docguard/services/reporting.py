@@ -3,6 +3,7 @@ from typing import Any
 from docguard.domain.models import AuditProfile, EvidenceRef, Finding
 
 
+# 将结论和证据整理为 Markdown，支持按审核维度分组。
 def render_markdown(
     profile: AuditProfile,
     findings: list[Finding],
@@ -31,6 +32,7 @@ def render_markdown(
     return "\n".join(lines)
 
 
+# 渲染一条结论及其定位证据、修订建议和完成标准。
 def _render_finding(finding: Finding, evidence: dict[str, Any] | None) -> list[str]:
     return [
         f"### {finding.title}",
@@ -50,6 +52,7 @@ def _render_finding(finding: Finding, evidence: dict[str, Any] | None) -> list[s
     ]
 
 
+# 将结构化引用转换为便于报告读者定位的证据描述。
 def _display_evidence(ref: EvidenceRef, evidence: dict[str, Any] | None) -> str:
     """生成面向读者的证据描述，不展示内部证据 ID。
 

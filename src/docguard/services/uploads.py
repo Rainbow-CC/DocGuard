@@ -4,7 +4,7 @@ import hashlib
 import logging
 import re
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi import UploadFile
@@ -41,31 +41,33 @@ class StoredUpload:
     sha256: str
     agent_path: str
 
+    # 将已保存文档的路径转换为可传给任务的本地文件 URI。
     @property
     def source_uri(self) -> str:
-        return f"file://{self.agent_path}"
+        return Path(self.agent_path).resolve().as_uri()
 
 
 class UploadStorage:
-    """Stores DOCX uploads outside OpenClaw state and returns an agent-visible Linux path."""
+    """Stores DOCX uploads and returns a same-host file URI."""
 
+    # 配置上传发布根目录和单文件大小上限。
     def __init__(
         self,
         write_root: Path | str,
-        agent_root: PurePosixPath | str,
         max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
     ) -> None:
         if max_upload_bytes <= 0:
             raise ValueError("max_upload_bytes must be positive")
         self.write_root = Path(write_root)
-        self.agent_root = PurePosixPath(agent_root)
         self.max_upload_bytes = max_upload_bytes
 
+    # 根据环境配置创建上传存储。
     @classmethod
     def from_environment(cls) -> UploadStorage:
         settings = Settings.from_environment()
-        return cls(settings.upload_write_root, settings.upload_agent_root, settings.upload_max_bytes)
+        return cls(settings.upload_write_root, max_upload_bytes=settings.upload_max_bytes)
 
+    # 流式接收 DOCX，完成大小与内容校验后发布文件。
     async def store_docx(self, agent_id: str, upload: UploadFile) -> StoredUpload:
         self._validate_agent_id(agent_id)
         filename = self._validate_filename(upload.filename)
@@ -96,13 +98,14 @@ class UploadStorage:
             if signature != b"PK\x03\x04":
                 raise UploadValidationError("Uploaded file is not a DOCX ZIP container")
 
+            # 校验通过后再发布到最终路径，避免审核任务读到尚未完成的上传。
             temporary_path.replace(final_path)
         except Exception:
             logger.exception("upload.store_failed agent_id=%s filename=%s", agent_id, filename)
             temporary_path.unlink(missing_ok=True)
             raise
 
-        agent_path = str(self.agent_root / agent_id / upload_id / "source.docx")
+        agent_path = str(final_path.resolve())
         stored = StoredUpload(
             upload_id=upload_id,
             agent_id=agent_id,
@@ -120,11 +123,13 @@ class UploadStorage:
         )
         return stored
 
+    # 限制上传命名空间使用的 Agent 标识格式。
     @staticmethod
     def _validate_agent_id(agent_id: str) -> None:
         if not _AGENT_ID_PATTERN.fullmatch(agent_id):
             raise UploadValidationError("agent_id must contain only letters, digits, underscores, or hyphens")
 
+    # 仅接受 DOCX 基名，并拒绝包含 Windows 或 POSIX 路径分隔符的输入。
     @staticmethod
     def _validate_filename(filename: str | None) -> str:
         if not filename:
@@ -137,6 +142,7 @@ class UploadStorage:
             raise UploadValidationError("Only .docx files are accepted")
         return safe_name
 
+    # 检查请求声明的媒体类型是否允许作为 DOCX 上传。
     @staticmethod
     def _validate_content_type(content_type: str | None) -> None:
         if content_type and content_type not in _DOCX_CONTENT_TYPES:

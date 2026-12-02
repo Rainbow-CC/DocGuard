@@ -3,165 +3,79 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0e3daa">
-  <title>DocGuard 技术文档审核平台</title>
+  <meta name="theme-color" content="#f4f7f5">
+  <title>DocGuard</title>
   <link rel="stylesheet" href="{{ url_for('static', path='/dashboard.css') }}?v={{ dashboard_asset_version }}">
 </head>
 <body>
-  <header class="app-header">
-    <div class="app-header-inner">
+  <div class="ambient ambient-one"></div><div class="ambient ambient-two"></div>
+  <main class="shell">
+    <header class="topbar">
       <a class="brand" href="/" aria-label="DocGuard 首页">
-        <img class="brand-logo" src="{{ url_for('static', path='/new_logo.png') }}?v={{ dashboard_asset_version }}" alt="兴业国际信托有限公司">
-        <span class="brand-divider" aria-hidden="true"></span>
-        <span class="brand-title"><strong>DOCGUARD</strong><span>技术文档审核平台</span></span>
+        <span class="brand-mark"><i></i><i></i><i></i></span>
+        <span>DOC<span>GUARD</span></span>
       </a>
-      <nav class="main-nav" aria-label="主菜单">
-        <a class="nav-item active" href="#home-page" data-page="home" aria-current="page">首页</a>
-        <a class="nav-item" href="#audit-page" data-page="audit">文档审核</a>
-        <a class="nav-item" href="#tasks-page" data-page="tasks">任务队列</a>
-        <div id="approval-rules-menu" class="approval-rules-menu">
-          <button id="approval-rules-trigger" class="nav-item approval-rules-trigger" type="button" aria-haspopup="true" aria-controls="approval-rules-dropdown" aria-expanded="false">
-            <span>审批规则</span><i aria-hidden="true">⌄</i>
-          </button>
-          <div id="approval-rules-dropdown" class="approval-rules-dropdown" role="menu" aria-label="审批规则类型">
-            <p class="approval-rules-menu-status">加载审批规则中…</p>
-          </div>
-        </div>
-      </nav>
-      <div class="header-actions">
-        <button id="user-management-button" class="user-management-button" type="button" aria-disabled="true" title="用户管理功能暂未开放">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.25"></circle><path d="M5.5 19c.8-3.15 3.02-4.75 6.5-4.75s5.7 1.6 6.5 4.75"></path></svg>
-          <span>用户管理</span><i aria-hidden="true">⌄</i>
-        </button>
+      <div class="topbar-meta"><span class="live-dot"></span>审核控制台 <span class="divider"></span> TEST </div>
+    </header>
+
+    <section class="hero">
+      <div>
+        <p class="eyebrow">DOCUMENT ASSURANCE PLATFORM</p>
+        <h2>CIIT技术文档审核平台<br><em></em></h2>
+        <p class="hero-copy">将架构、合规与交付风险归集为可追溯的审核证据。</p>
       </div>
-    </div>
-  </header>
-  <div class="page-tabbar" aria-label="当前页面">
-    <div class="page-tabbar-inner">
-      <div id="page-tabs" class="page-tabs" role="tablist" aria-label="已打开页面">
-        <div class="page-tab active" data-page="home">
-          <button class="page-tab-label" type="button" role="tab" aria-selected="true" aria-controls="home-page">首页</button>
-        </div>
+      <div class="hero-stat" aria-label="系统状态">
+        <span>服务状态</span><strong><b></b> OPERATIVE</strong><small>/ v0.1.0</small>
       </div>
-    </div>
-  </div>
-  <main id="dashboard" class="shell">
-    <section id="home-page" class="page-panel home-page" role="tabpanel" aria-label="首页"></section>
+    </section>
 
-    <section id="audit-page" class="page-panel audit-page" role="tabpanel" aria-label="文档审核" hidden>
-      <section class="hero">
-        <div>
-          <p class="eyebrow">DOCUMENT AUDIT PLATFORM</p>
-          <h1>技术文档审核工作台</h1>
-          <p class="hero-copy">上传待审文档，集中跟踪审核过程与可追溯的风险证据。</p>
+    <section class="workspace" aria-label="新建审核">
+      <div class="section-heading"><span class="section-index">01</span><div><p>NEW MANDATE</p><h2>发起文档审核</h2></div><span class="rule"></span></div>
+      <form id="audit-form" novalidate>
+        <div id="drop-zone" class="drop-zone" role="button" tabindex="0" aria-label="选择 DOCX 文件">
+          <input id="document-file" type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
+          <div class="file-glyph"><span></span><span></span><span></span></div>
+          <div class="drop-copy"><strong id="drop-title">上传待审文件</strong><span id="drop-description">拖放 DOCX 文件至此处，或 <u>浏览文件</u></span></div>
+          <span class="file-limit">DOCX · 最大 100 MB</span>
         </div>
-      </section>
 
-      <section id="audit-workspace" class="workspace" aria-label="新建审核">
-        <div class="section-heading"><span class="section-index">01</span><div><p>NEW MANDATE</p><h2>发起文档审核</h2></div><span class="rule"></span></div>
-        <form id="audit-form" novalidate>
-          <div id="drop-zone" class="drop-zone" role="button" tabindex="0" aria-label="选择 DOCX 文件">
-            <input id="document-file" type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
-            <div class="file-glyph"><span></span><span></span><span></span></div>
-            <div class="drop-copy"><strong id="drop-title">上传待审文件</strong><span id="drop-description">拖放 DOCX 文件至此处，或 <u>浏览文件</u></span></div>
-            <span class="file-limit">DOCX · 最大 100 MB</span>
-          </div>
-
-          <div class="form-row">
-            <div class="project-field">
-              <label class="field-label">所属项目
-                <span class="select-wrap"><select id="project" name="project" disabled><option>加载项目中…</option></select></span>
-              </label>
-              <button id="create-project-button" class="create-project-button" type="button">新建项目</button>
-            </div>
-            <label class="field-label">报告类型
-              <span class="select-wrap"><select id="review-type" name="review-type" disabled><option>加载审核类型中…</option></select></span>
-            </label>
-            <div class="profile-note"><span>审核说明</span><strong id="review-type-name">—</strong><small id="review-type-description">请选择平台提供的报告审核类型</small></div>
-            <button id="submit-button" class="primary-button" type="submit"><span>开始审核</span><b>↗</b></button>
-          </div>
-        </form>
-        <p id="form-message" class="form-message" role="status"></p>
-      </section>
-      <footer><span>DOCGUARD / CONTROL ROOM</span><span>SECURED DOCUMENT INTELLIGENCE</span></footer>
-    </section>
-
-    <section id="tasks-page" class="page-panel tasks-page" role="tabpanel" aria-label="任务队列" hidden>
-      <section id="task-monitor" class="monitor" aria-label="审核任务状态">
-        <div class="section-heading"><span class="section-index">02</span><div><p>LIVE MONITOR</p><h2>任务队列</h2></div><span class="rule"></span><label class="task-project-filter"><span class="sr-only">按项目筛选任务</span><span class="select-wrap"><select id="task-project-filter" disabled><option>加载项目中…</option></select></span></label><label class="task-filter"><span class="sr-only">按原文件名筛选任务</span><input id="task-filename-filter" type="search" placeholder="按原文件名筛选" autocomplete="off"></label><span id="refresh-label" class="refresh-label">加载任务中</span></div>
-        <div id="task-list" class="task-list" aria-live="polite"></div>
-        <article id="task-card" class="task-card task-empty" hidden>
-          <div class="task-primary"><div id="task-status" class="status-pill neutral">未开始</div><div><h3 id="task-name">尚未提交审核文件</h3><p id="task-id">提交 DOCX 后将在此跟踪审核进度</p></div></div>
-          <div class="task-metrics"><div><span>发现项</span><strong id="findings-count">—</strong></div><div><span>执行器</span><strong id="backend-name">—</strong></div><div><span>更新时间</span><strong id="updated-at">—</strong></div></div>
-          <div class="task-actions"><button id="continue-button" class="details-button" type="button" hidden>继续任务 <span>↻</span></button><button id="details-button" class="details-button" type="button" hidden>查看详情 <span>↗</span></button><a id="report-link" class="report-link disabled" href="#" aria-disabled="true">下载 Markdown 报告 <span>↓</span></a>{% if action_chain_export_enabled %}<a id="action-chain-link" class="report-link disabled" href="#" aria-disabled="true">查看行动链 <span>↓</span></a>{% endif %}</div>
-        </article>
-        <section id="findings-summary" class="findings-summary" aria-label="风险发现概览" hidden>
-          <div class="findings-header"><span>风险发现概览</span><small id="findings-summary-description"></small></div>
-          <div id="findings-summary-metrics" class="findings-summary-metrics"></div>
-        </section>
-        <div id="findings-panel" class="findings-panel" hidden>
-          <div class="findings-header"><span>全部风险发现</span><small id="findings-description"></small></div>
-          <div id="findings-list" class="findings-list"></div>
-          <nav id="findings-pagination" class="findings-pagination" aria-label="问题分页"></nav>
+        <div class="form-row">
+          <label class="field-label">报告类型
+            <span class="select-wrap"><select id="review-type" name="review-type" disabled><option>加载审核类型中…</option></select></span>
+          </label>
+          <div class="profile-note"><span>审核说明</span><strong id="review-type-name">—</strong><small id="review-type-description">请选择平台提供的报告审核类型</small></div>
+          <button id="submit-button" class="primary-button" type="submit"><span>开始审核</span><b>↗</b></button>
         </div>
-      </section>
+      </form>
+      <p id="form-message" class="form-message" role="status"></p>
     </section>
 
-    <section id="approval-rules-page" class="page-panel approval-rules-page" role="tabpanel" aria-label="审批规则" hidden>
-<!--      <section class="approval-rules-hero">-->
-<!--        <p class="eyebrow">APPROVAL RULES</p>-->
-<!--        <h1>审批规则中心</h1>-->
-<!--        <p class="hero-copy">选择一种审核类型，查看可维护的 Markdown 审批规则及其章节大纲。</p>-->
-<!--      </section>-->
-      <section class="approval-rules-reader" aria-label="审批规则阅读器">
-        <aside class="approval-rules-outline-panel">
-          <div class="approval-rules-outline-heading"><p>DOCUMENT OUTLINE</p><h2>规则大纲</h2></div>
-          <nav id="approval-rules-outline" class="approval-rules-outline" aria-label="规则章节大纲">
-            <p class="approval-rule-reader-status">请选择上方菜单中的规则类型。</p>
-          </nav>
-        </aside>
-        <article class="approval-rule-document">
-          <header class="approval-rule-document-head">
-            <p>APPROVAL RULE</p>
-            <h1 id="approval-rule-title">选择审批规则</h1>
-            <p id="approval-rule-description">每个规则类型由一个独立的 Markdown 文件维护。</p>
-          </header>
-          <div id="approval-rule-markdown" class="approval-rule-markdown" aria-live="polite">
-            <p class="approval-rule-reader-status">规则内容会在这里显示。</p>
-          </div>
-        </article>
+    <section class="monitor" aria-label="审核任务状态">
+      <div class="section-heading"><span class="section-index">02</span><div><p>LIVE MONITOR</p><h2>任务队列</h2></div><span class="rule"></span><label class="task-filter"><span class="sr-only">按原文件名筛选任务</span><input id="task-filename-filter" type="search" placeholder="按原文件名筛选" autocomplete="off"></label><span id="refresh-label" class="refresh-label">加载任务中</span></div>
+      <div id="task-list" class="task-list" aria-live="polite"></div>
+      <article id="task-card" class="task-card task-empty" hidden>
+        <div class="task-primary"><div id="task-status" class="status-pill neutral">未开始</div><div><h3 id="task-name">尚未提交审核文件</h3><p id="task-id">提交 DOCX 后将在此跟踪审核进度</p></div></div>
+        <div class="task-metrics"><div><span>发现项</span><strong id="findings-count">—</strong></div><div><span>执行器</span><strong id="backend-name">—</strong></div><div><span>更新时间</span><strong id="updated-at">—</strong></div></div>
+        <div id="task-actions" class="task-actions" data-adk-app="{{ adk_app_name }}" data-adk-web-url="{{ adk_web_url }}"><button id="details-button" class="details-button" type="button" hidden>查看详情 <span>↗</span></button><a id="report-link" class="report-link disabled" href="#" aria-disabled="true">获取报告 <span>↓</span></a>{% if action_chain_export_enabled %}<a id="action-chain-link" class="report-link disabled" href="#" aria-disabled="true">查看行动链 <span>↓</span></a>{% endif %}</div>
+      </article>
+      <section id="findings-summary" class="findings-summary" aria-label="风险发现概览" hidden>
+        <div class="findings-header"><span>风险发现概览</span><small id="findings-summary-description"></small></div>
+        <div id="findings-summary-metrics" class="findings-summary-metrics"></div>
       </section>
+      <div id="findings-panel" class="findings-panel" hidden>
+        <div class="findings-header"><span>全部风险发现</span><small id="findings-description"></small></div>
+        <div id="findings-list" class="findings-list"></div>
+        <nav id="findings-pagination" class="findings-pagination" aria-label="问题分页"></nav>
+      </div>
     </section>
 
+<!--    <section class="principles">-->
+<!--      <div><span>01</span><strong>证据可定位</strong><p>每项判断均需关联原始证据。</p></div>-->
+<!--      <div><span>02</span><strong>结果可复核</strong><p>结构化 Findings 由程序统一校验。</p></div>-->
+<!--      <div><span>03</span><strong>报告可交付</strong><p>一键导出标准化审核报告。</p></div>-->
+<!--    </section>-->
+    <footer><span>DOCGUARD / CONTROL ROOM</span><span>SECURED DOCUMENT INTELLIGENCE</span></footer>
   </main>
-  <div id="project-dialog-backdrop" class="project-dialog-backdrop" hidden></div>
-  <section id="project-dialog" class="project-dialog" role="dialog" aria-modal="true" aria-labelledby="project-dialog-title" hidden>
-    <form id="project-form">
-      <header class="project-dialog-head">
-        <div><p>PROJECT CATALOG</p><h2 id="project-dialog-title">新建项目</h2></div>
-        <button id="project-dialog-close" class="project-dialog-close" type="button" aria-label="关闭新建项目窗口">×</button>
-      </header>
-      <p class="project-dialog-copy">创建后会自动选中该项目，用于本次及后续审核任务。</p>
-      <label class="project-form-field">项目 ID
-        <input id="project-id" name="project_id" type="text" required maxlength="64" pattern="[a-z][a-z0-9-]{0,63}" placeholder="例如 payments-platform" autocomplete="off">
-        <small>仅小写字母、数字和连字符；创建后不可变更。</small>
-      </label>
-      <label class="project-form-field">项目名称
-        <input id="project-name" name="name" type="text" required maxlength="120" placeholder="例如 支付平台">
-      </label>
-      <label class="project-form-field">负责人（可选）
-        <input id="project-owner" name="owner" type="text" maxlength="120" placeholder="例如 架构组">
-      </label>
-      <label class="project-form-field">项目描述（可选）
-        <textarea id="project-description" name="description" maxlength="2000" rows="3" placeholder="填写项目范围或审核背景"></textarea>
-      </label>
-      <p id="project-form-message" class="project-form-message" role="status"></p>
-      <div class="project-dialog-actions">
-        <button id="project-cancel-button" class="project-cancel-button" type="button">取消</button>
-        <button id="project-submit-button" class="project-submit-button" type="submit"><span>创建项目</span><b>↗</b></button>
-      </div>
-    </form>
-  </section>
   <aside id="evidence-drawer" class="evidence-drawer" aria-label="证据复核" aria-hidden="true" hidden>
     <div class="evidence-drawer-head"><div><small>TRACEABLE EVIDENCE</small><h2 id="evidence-title">证据复核</h2></div><button id="evidence-close" class="evidence-close" type="button" aria-label="关闭证据">×</button></div>
     <div id="evidence-content" class="evidence-content"></div>

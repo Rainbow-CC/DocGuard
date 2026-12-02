@@ -1,15 +1,18 @@
-"""Application-owned DOCX preparation executed in the worker's Linux runtime."""
+"""Application-owned DOCX preparation executed on the application host."""
 
 from __future__ import annotations
 
 import logging
 import shutil
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Protocol
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
-from docguard.domain.models import AgentBackend, AuditAttempt, AuditTask
+from docguard.domain.models import AuditAttempt, AuditTask
 from docguard.settings import Settings
 from docguard.services.vision import QwenVisionAdapter, VisionAdapter, VisionResponseCache
 
@@ -23,121 +26,110 @@ class PreprocessingError(RuntimeError):
 
 
 class AuditPreprocessor(Protocol):
+    # 约定预处理器为指定任务和执行轮次生成审核输入。
     def prepare(self, task: AuditTask, attempt: AuditAttempt) -> None: ...
 
 
 class NoopPreprocessor:
     """Test seam for artifact-only unit tests."""
 
+    # 为只验证产物流程的测试提供空预处理实现。
     def prepare(self, task: AuditTask, attempt: AuditAttempt) -> None:
         return None
 
 
-class DocxPreprocessor:
-    """Runs the versioned skill scripts and vision CLI from the application.
+class NativeDocxPreprocessor:
+    """Build the same evidence bundle on Windows and Linux."""
 
-    The web process can run on Windows while the tools and their intermediate
-    files remain in WSL. In Linux deployments set ``DOCGUARD_PREPROCESS_COMMAND``
-    to ``bash`` (or leave it unset) and use Linux roots for both sides.
-    """
-
+    # 绑定脚本目录、渲染器配置和可注入的视觉分析依赖。
     def __init__(
         self,
-        skill_root: PurePosixPath | str,
-        result_root: PurePosixPath | str,
-        command: str | None = None,
-        distribution: str | None = None,
-        write_root: Path | str | None = None,
+        settings: Settings,
         vision_adapter: VisionAdapter | None = None,
         vision_cache: VisionResponseCache | None = None,
     ) -> None:
-        self.skill_root = PurePosixPath(skill_root)
-        self.result_root = PurePosixPath(result_root)
-        settings = Settings.from_environment()
-        self.command = command or settings.preprocess_command
-        self.distribution = distribution or settings.wsl_distribution or ""
-        self.write_root = Path(write_root or settings.result_write_root)
-        self.vision_adapter = vision_adapter or (
-            QwenVisionAdapter() if settings.qwen_api_key else None
-        )
-        self.vision_cache = vision_cache or VisionResponseCache.from_environment()
+        self.skill_root = settings.skill_root / "docx-tech-architecture-audit"
+        self.write_root = settings.result_write_root
+        self.soffice = settings.soffice
+        self.vision_adapter = vision_adapter or QwenVisionAdapter()
+        self.vision_cache = vision_cache or VisionResponseCache(settings.database_path)
 
-    @classmethod
-    def from_environment(cls) -> "DocxPreprocessor":
-        settings = Settings.from_environment()
-        return cls(
-            skill_root=settings.skill_agent_root,
-            result_root=settings.result_agent_root,
-            command=settings.preprocess_command,
-            distribution=settings.wsl_distribution,
-            write_root=settings.result_write_root,
-        )
-
+    # 从本地 DOCX 提取结构和图片，为本轮审核准备证据与可选视觉结果。
     def prepare(self, task: AuditTask, attempt: AuditAttempt) -> None:
         if task.review_type is None:
             raise PreprocessingError("Task has no frozen review type definition")
-        document = task.document.source_uri.removeprefix("file://")
-        attempt_dir = self.result_root / task.task_id / attempt.attempt_id
-        runner = self.skill_root / "scripts" / "preprocess_attempt.sh"
-        command = [self.command]
-        if Path(self.command).name.lower() == "wsl.exe":
-            # Do not rely on Windows-to-WSL environment propagation.
-            if self.distribution:
-                command.extend(["--distribution", self.distribution])
-            command.extend(["--", "bash", str(runner), document, str(attempt_dir)])
-        else:
-            command.extend([str(runner), document, str(attempt_dir)])
-        logger.info(
-            "preprocessing.paths task_id=%s attempt_id=%s input_docx=%r skill_root=%r attempt_dir=%r",
-            task.task_id,
-            attempt.attempt_id,
-            document,
-            str(self.skill_root),
-            str(attempt_dir),
-        )
-        logger.debug("preprocessing.command task_id=%s attempt_id=%s command=%r", task.task_id, attempt.attempt_id, command)
-        try:
-            completed = subprocess.run(command, text=True, capture_output=True, timeout=900)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise PreprocessingError(f"Unable to start DOCX preprocessor: {exc}") from exc
-        if completed.returncode:
-            logger.error(
-                "preprocessing.command_failed task_id=%s attempt_id=%s returncode=%s stdout=%r stderr=%r",
-                task.task_id,
-                attempt.attempt_id,
-                completed.returncode,
-                completed.stdout,
-                completed.stderr,
-            )
-            detail = (completed.stderr or completed.stdout).strip() or "no process output"
-            raise PreprocessingError(
-                f"DOCX preprocessing failed (exit {completed.returncode}): {detail[-2000:]}"
-            )
-        if task.review_type.visual_policy.get("enabled"):
-            self._understand_images(task, attempt)
-        else:
-            attempt.visual_review_mode = "disabled"
-        logger.info("preprocessing.completed task_id=%s attempt_id=%s", task.task_id, attempt.attempt_id)
+        uri = urlsplit(task.document.source_uri)
+        if uri.scheme != "file" or uri.netloc not in {"", "localhost"}:
+            raise PreprocessingError("DOCX source must be a local file URI")
+        # 按宿主平台解析文件 URI，兼容 Windows 盘符和经过百分号编码的路径。
+        document = Path(url2pathname(uri.path))
+        attempt_dir = self.write_root / task.task_id / attempt.attempt_id
+        work = attempt_dir / "work"
+        extracted = work / "extracted"
+        evidence = attempt_dir / "evidence"
+        review_pack = self.skill_root / "review-packs" / "technical-architecture"
+        (work / "vision-responses").mkdir(parents=True, exist_ok=True)
+        evidence.mkdir(exist_ok=True)
 
+        render_options = ["--soffice", self.soffice] if self.soffice else []
+        self._script(
+            "extract_docx_structure.py",
+            document,
+            "--output",
+            extracted,
+            "--render-png",
+            "--revision-mode",
+            "accept",
+            *render_options,
+        )
+        self._script(
+            "build_audit_packet.py",
+            extracted / "document-structure.json",
+            "--context-output",
+            work / "audit-context.md",
+            "--evidence-output",
+            work / "audit-evidence.json",
+        )
+        shutil.copyfile(work / "audit-evidence.json", evidence / "audit-evidence.json")
+        shutil.copytree(extracted / "rendered", evidence / "rendered")
+        if task.review_type.visual_policy.get("enabled"):
+            self._script(
+                "build_vision_prompt.py",
+                "--template",
+                review_pack / "vision-prompt.md",
+                "--schema",
+                review_pack / "vision-facts.schema.json",
+                "--output",
+                work / "vision-prompt.txt",
+            )
+            self._understand_images(task, attempt)
+
+    # 用应用的 Python 环境执行预处理脚本，并将启动或执行失败转换为预处理错误。
+    def _script(self, name: str, *arguments: str | Path) -> None:
+        # 复用应用的 Python 环境，让 Windows 和 Linux 通过同一入口调用脚本。
+        command = [sys.executable, "-X", "utf8", str(self.skill_root / "scripts" / name)]
+        command.extend(map(str, arguments))
+        try:
+            completed = subprocess.run(
+                command,
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=900,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise PreprocessingError(f"Unable to run {name}: {exc}") from exc
+        if completed.returncode:
+            detail = (completed.stderr or completed.stdout).strip()
+            raise PreprocessingError(
+                f"{name} failed (exit {completed.returncode}): {detail[-2000:]}"
+            )
+        if completed.stderr.strip():
+            logger.warning("preprocessing.script name=%s stderr=%s", name, completed.stderr.strip())
+
+    # 汇总候选渲染图的视觉分析结果，限制图片数量和并发量。
     def _understand_images(self, task: AuditTask, attempt: AuditAttempt) -> None:
-        if self.vision_adapter is None:
-            attempt.visual_review_mode = "agent_direct"
-            # DSH image-reading tools are confined to the specialist's cwd.
-            # Stage originals there without copying any cached descriptions.
-            rendered = self.write_root / task.task_id / attempt.attempt_id / "work" / "extracted" / "rendered"
-            for run in attempt.agent_runs:
-                if (
-                    run.resolved_runtime_binding.backend is AgentBackend.DSH
-                    and run.workspace_path
-                    and run.agent.skill_set_ref != "docx-tech-format-audit"
-                ):
-                    destination = Path(run.workspace_path) / "visual-inputs"
-                    destination.mkdir(parents=True, exist_ok=True)
-                    for image in sorted(rendered.glob("*.png")):
-                        shutil.copyfile(image, destination / image.name)
-            logger.info("vision.agent_direct task_id=%s attempt_id=%s", task.task_id, attempt.attempt_id)
-            return
-        attempt.visual_review_mode = "cached"
         work = self.write_root / task.task_id / attempt.attempt_id / "work"
         prompt = (work / "vision-prompt.txt").read_text(encoding="utf-8")
         rendered = work / "extracted" / "rendered"
@@ -149,15 +141,25 @@ class DocxPreprocessor:
             )
         raw_dir.mkdir(exist_ok=True)
 
+        # 读取单张图片并通过缓存复用或生成视觉分析产物。
         def understand(image: Path) -> None:
             raw = raw_dir / f"{image.stem}.raw.txt"
             try:
-                response, cached = self.vision_cache.get_or_create(image.read_bytes(), prompt, self.vision_adapter)
+                response, cached = self.vision_cache.get_or_create(
+                    image.read_bytes(), prompt, self.vision_adapter
+                )
                 raw.write_text(response.raw_response, encoding="utf-8")
-                logger.info("vision.completed task_id=%s image=%s cache_hit=%s", task.task_id, image.stem, cached)
+                logger.info(
+                    "vision.completed task_id=%s image=%s cache_hit=%s",
+                    task.task_id,
+                    image.stem,
+                    cached,
+                )
             except Exception as exc:
                 raw.write_text("图片理解失败\n", encoding="utf-8")
-                logger.warning("vision.failed task_id=%s image=%s error=%s", task.task_id, image.stem, exc)
+                logger.warning(
+                    "vision.failed task_id=%s image=%s error=%s", task.task_id, image.stem, exc
+                )
 
         logger.info(
             "vision.batch_started task_id=%s images=%s max_workers=%s",
@@ -165,7 +167,9 @@ class DocxPreprocessor:
             len(images),
             MAX_VISION_WORKERS,
         )
-        with ThreadPoolExecutor(max_workers=MAX_VISION_WORKERS, thread_name_prefix="docguard-vision") as executor:
+        with ThreadPoolExecutor(
+            max_workers=MAX_VISION_WORKERS, thread_name_prefix="docguard-vision"
+        ) as executor:
             futures = [executor.submit(understand, image) for image in images]
             for future in as_completed(futures):
                 future.result()

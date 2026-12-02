@@ -9,20 +9,15 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from docguard.domain.models import (
-    AgentBackend,
     CreateTaskRequest,
-    Project,
-    ProjectCreateRequest,
     TaskCreatedResponse,
-    TaskStatus,
     UploadDocumentResponse,
 )
 from docguard.logging_config import configure_logging
 from docguard.settings import Settings
-from docguard.services.action_chains import ActionChainUnavailableError, OpenClawActionChainExporter
-from docguard.services.approval_rules import ApprovalRuleCatalog
+from docguard.services.action_chains import render_action_chain
+from docguard.services.adk import ADK_APP_NAME
 from docguard.services.profiles import ReviewTypeRegistry
-from docguard.services.projects import ProjectConflictError, SQLiteProjectStore
 from docguard.services.store import SQLiteTaskStore
 from docguard.services.tasks import AuditTaskService
 from docguard.services.uploads import UploadStorage, UploadTooLargeError, UploadValidationError
@@ -34,25 +29,24 @@ logger = logging.getLogger("docguard.api")
 
 store = SQLiteTaskStore(settings.database_path)
 review_types = ReviewTypeRegistry(store.database_path)
-projects = SQLiteProjectStore(store.database_path)
-service = AuditTaskService(store, review_types, projects=projects, settings=settings)
-action_chain_exporter = OpenClawActionChainExporter(service.artifacts)
+service = AuditTaskService(store, review_types, settings=settings)
 app = FastAPI(title="DocGuard", version="0.1.0")
 app.state.upload_storage = UploadStorage(
-    settings.upload_write_root, settings.upload_agent_root, settings.upload_max_bytes
+    settings.upload_write_root, max_upload_bytes=settings.upload_max_bytes
 )
 
 _WEB_ROOT = Path(__file__).parent
 app.mount("/static", StaticFiles(directory=_WEB_ROOT / "static"), name="static")
 templates = Jinja2Templates(directory=_WEB_ROOT / "templates")
-approval_rules = ApprovalRuleCatalog(_WEB_ROOT / "approval_rules")
-_DASHBOARD_ASSET_VERSION = "markdown-report-v1"
+_DASHBOARD_ASSET_VERSION = "adk-events-v1"
 
 
+# 从应用状态获取上传存储，便于替换依赖。
 def get_upload_storage(request: Request) -> UploadStorage:
     return request.app.state.upload_storage
 
 
+# 渲染操作台并传入静态资源版本和导出开关。
 @app.get("/", include_in_schema=False)
 def dashboard(request: Request):
     """Serve the operator console while keeping the API usable independently."""
@@ -61,16 +55,20 @@ def dashboard(request: Request):
         name="dashboard.html",
         context={
             "dashboard_asset_version": _DASHBOARD_ASSET_VERSION,
-            "action_chain_export_enabled": action_chain_exporter.enabled,
+            "action_chain_export_enabled": settings.action_chain_export_enabled,
+            "adk_app_name": ADK_APP_NAME,
+            "adk_web_url": f"http://127.0.0.1:{settings.adk_web_port}/dev-ui/",
         },
     )
 
 
+# 提供用于探活的轻量接口。
 @app.get("/healthz")
 def healthcheck() -> dict[str, str]:
     return {"status": "ok"}
 
 
+# 列出已启用审核类型的公开字段，供表单选择。
 @app.get("/api/v1/review-types")
 def list_review_types():
     """Return the enabled, startup-loaded review products for the creation form."""
@@ -85,64 +83,32 @@ def list_review_types():
     ]
 
 
-@app.get("/api/v1/projects", response_model=list[Project])
-def list_projects(include_archived: bool = False) -> list[Project]:
-    """List projects eligible for a new audit, with archived projects optionally included."""
-    return projects.list(include_archived=include_archived)
-
-
-@app.post("/api/v1/projects", response_model=Project, status_code=status.HTTP_201_CREATED)
-def create_project(request: ProjectCreateRequest) -> Project:
-    """Register a project before associating audits with it."""
-    try:
-        return projects.create(request)
-    except ProjectConflictError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-
-
-@app.get("/api/v1/approval-rules")
-def list_approval_rules():
-    """List the Markdown-backed approval-rule documents shown in the console menu."""
-    return [rule.as_summary() for rule in approval_rules.list()]
-
-
-@app.get("/api/v1/approval-rules/{rule_id}")
-def get_approval_rule(rule_id: str):
-    """Return one rendered rule document and its navigable heading outline."""
-    try:
-        return approval_rules.get(rule_id).as_detail()
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Approval rule not found") from exc
-
-
+# 保存任务配置并注册进程内后台审核回调。
 @app.post("/api/v1/tasks", response_model=TaskCreatedResponse, status_code=status.HTTP_202_ACCEPTED)
 def create_task(request: CreateTaskRequest, background_tasks: BackgroundTasks) -> TaskCreatedResponse:
     try:
         task = service.create(request)
-    except (KeyError, ValueError) as exc:
-        logger.warning(
-            "task.create.rejected project_id=%s review_type_id=%s error=%s",
-            request.project_id,
-            request.review_type_id,
-            exc,
-        )
+    except KeyError as exc:
+        logger.warning("task.create.rejected review_type_id=%s error=%s", request.review_type_id, exc)
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    # 后台回调随应用进程运行。SQLite 保存任务状态，进程重启后不会自动重放回调。
     background_tasks.add_task(service.run, task.task_id)
     logger.info("task.queued task_id=%s backend=%s", task.task_id, task.agent_backend.value)
     return TaskCreatedResponse(
         task_id=task.task_id,
-        project_id=task.project_id,
         status=task.status,
         status_url=f"/api/v1/tasks/{task.task_id}",
     )
 
 
+# 按创建时间倒序返回任务，供操作台刷新。
 @app.get("/api/v1/tasks")
 def list_tasks():
     """List tasks newest first for the operator console."""
     return sorted(store.list(), key=lambda task: task.created_at, reverse=True)
 
 
+# 验证并保存上传的 DOCX，返回任务可引用的文件 URI。
 @app.post(
     "/api/v1/agents/{agent_id}/uploads",
     response_model=UploadDocumentResponse,
@@ -178,6 +144,7 @@ async def upload_document(
     )
 
 
+# 按 ID 查询已保存的任务状态和审核结果。
 @app.get("/api/v1/tasks/{task_id}")
 def get_task(task_id: str):
     try:
@@ -186,6 +153,7 @@ def get_task(task_id: str):
         raise HTTPException(status_code=404, detail="Task not found") from exc
 
 
+# 返回供操作台证据抽屉使用的证据数据。
 @app.get("/api/v1/tasks/{task_id}/evidence")
 def get_task_evidence(task_id: str):
     """Return the safe evidence bundle projection used by the review drawer."""
@@ -202,6 +170,7 @@ def get_task_evidence(task_id: str):
     return evidence
 
 
+# 按任务和图片 ID 返回证据包内的 PNG。
 @app.get("/api/v1/tasks/{task_id}/evidence/images/{image_id}")
 def get_task_evidence_image(task_id: str, image_id: str) -> FileResponse:
     try:
@@ -217,6 +186,7 @@ def get_task_evidence_image(task_id: str, image_id: str) -> FileResponse:
     return FileResponse(image_path, media_type="image/png")
 
 
+# 下载已生成的 Markdown 报告，并兼容中文文件名。
 @app.get("/api/v1/tasks/{task_id}/report.md")
 def download_task_report(task_id: str) -> Response:
     """Download the deterministic Markdown report for a completed task."""
@@ -244,25 +214,28 @@ def download_task_report(task_id: str) -> Response:
     )
 
 
+# 导出最近一次审核的 ADK 工具调用记录，受配置开关控制。
 @app.get("/api/v1/tasks/{task_id}/action-chain.md")
-def download_task_action_chain(task_id: str) -> FileResponse:
-    """Export and download the full OpenClaw trajectory for development diagnostics."""
+def download_task_action_chain(task_id: str) -> Response:
+    if not settings.action_chain_export_enabled:
+        raise HTTPException(status_code=404, detail="Action chain export is disabled")
     try:
         task = store.get(task_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Task not found") from exc
-    try:
-        path = action_chain_exporter.download_path(task)
-    except ActionChainUnavailableError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    filename = f"docguard-action-chain-{task.task_id}.md"
-    logger.info("task.action_chain.downloaded task_id=%s filename=%s", task.task_id, filename)
-    return FileResponse(path, media_type="text/markdown", filename=filename)
+    content = render_action_chain(task, service.artifacts)
+    if content is None:
+        raise HTTPException(status_code=409, detail="ADK action chain is unavailable")
+    return Response(
+        content, media_type="text/markdown",
+        headers={"Content-Disposition": f'attachment; filename="docguard-action-chain-{task.task_id}.md"'},
+    )
 
 
+# 尝试重新收集已落盘的审核结果。
 @app.post("/api/v1/tasks/{task_id}/collect")
 def collect_task(task_id: str):
-    """Internal worker hook to reconcile an artifact after an SSE interruption."""
+    """Internal worker hook to reconcile an artifact after worker execution."""
     logger.info("task.collect.requested task_id=%s", task_id)
     try:
         return service.collect(task_id)
@@ -270,22 +243,3 @@ def collect_task(task_id: str):
         raise HTTPException(status_code=404, detail="Task not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@app.post("/api/v1/tasks/{task_id}/continue")
-def continue_task(task_id: str, background_tasks: BackgroundTasks):
-    """Continue a disconnected artifact-backed attempt in its existing session."""
-    try:
-        task = store.get(task_id)
-        if task.status is not TaskStatus.COLLECTING:
-            raise ValueError(f"Task {task_id} is not collecting")
-        if task.agent_backend not in {AgentBackend.OPENCLAW, AgentBackend.DSH}:
-            raise ValueError(f"Task {task_id} does not use an artifact-backed backend")
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Task not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-    background_tasks.add_task(service.continue_collecting, task_id)
-    logger.info("task.continue.requested task_id=%s", task_id)
-    return {"task_id": task_id, "status": "collecting"}

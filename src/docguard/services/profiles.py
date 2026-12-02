@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from contextlib import closing
 import sqlite3
 from pathlib import Path
 
-from docguard.domain.models import AgentRouteDefinition, AuditAgentDefinition, ReviewTypeDefinition
+from docguard.domain.models import AuditAgentDefinition, ReviewTypeDefinition
 from docguard.settings import Settings
 from docguard.services.sqlite import connect_existing_database
 
@@ -15,17 +16,20 @@ class ReviewTypeRegistry:
     before the application starts.
     """
 
+    # 绑定 SQLite 路径并初始化审核类型的内存视图。
     def __init__(self, database_path: Path | str) -> None:
         self.database_path = Path(database_path)
         self._definitions: dict[str, ReviewTypeDefinition] = {}
         self.reload()
 
+    # 按环境配置的数据库路径创建审核类型注册表。
     @classmethod
     def from_environment(cls) -> ReviewTypeRegistry:
         return cls(Settings.from_environment().database_path)
 
+    # 从数据库重建启用的审核类型及其 Agent 绑定。
     def reload(self) -> None:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             rows = connection.execute(
                 """
                 SELECT review.definition AS review_definition, agent.definition AS agent_definition
@@ -39,55 +43,36 @@ class ReviewTypeRegistry:
                 ORDER BY review.review_type_id, review.version, assignment.position
                 """
             ).fetchall()
-            route_rows = connection.execute(
-                """
-                SELECT assignment.review_type_id, assignment.review_type_version,
-                       route.definition AS route_definition,
-                       route.is_default
-                FROM review_type_agent_definitions AS assignment
-                JOIN agent_routes AS route
-                  ON route.agent_definition_pk = assignment.agent_definition_pk
-                WHERE route.enabled = 1
-                ORDER BY assignment.review_type_id, assignment.review_type_version,
-                         route.is_default DESC, route.agent_route_pk
-                """
-            ).fetchall()
         definitions_by_key: dict[tuple[str, str], ReviewTypeDefinition] = {}
         for row in rows:
             definition = ReviewTypeDefinition.model_validate_json(row["review_definition"])
             key = (definition.review_type_id, definition.version)
             if key not in definitions_by_key:
                 definition.agents = []
-                definition.agent_routes = []
                 definitions_by_key[key] = definition
             if row["agent_definition"] is not None:
                 definitions_by_key[key].agents.append(
                     AuditAgentDefinition.model_validate_json(row["agent_definition"])
                 )
-        for row in route_rows:
-            key = (row["review_type_id"], row["review_type_version"])
-            definition = definitions_by_key.get(key)
-            if definition is None:
-                continue
-            route = AgentRouteDefinition.model_validate_json(row["route_definition"])
-            route.is_default = bool(row["is_default"])
-            if route not in definition.agent_routes:
-                definition.agent_routes.append(route)
         definitions = list(definitions_by_key.values())
         self._definitions = {definition.review_type_id: definition for definition in definitions}
 
+    # 按 ID 返回独立的审核类型副本，便于任务固化执行配置。
     def get(self, review_type_id: str) -> ReviewTypeDefinition:
         try:
+            # 创建任务时会调整副本中的 Agent 配置，深拷贝避免影响注册表和后续任务。
             return self._definitions[review_type_id].model_copy(deep=True)
         except KeyError as exc:
             raise KeyError(f"Unknown or disabled review type: {review_type_id}") from exc
 
+    # 返回所有已加载审核类型的独立副本。
     def list(self) -> list[ReviewTypeDefinition]:
         return [definition.model_copy(deep=True) for definition in self._definitions.values()]
 
+    # 保存审核类型和 Agent 分配关系，并刷新内存视图。
     def register(self, definition: ReviewTypeDefinition, *, enabled: bool = True) -> None:
         """Install a new immutable version and make it the active version when requested."""
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             if enabled:
                 connection.execute(
                     "UPDATE review_type_definitions SET enabled = 0 WHERE review_type_id = ?",
@@ -103,18 +88,19 @@ class ReviewTypeRegistry:
                     definition.review_type_id,
                     definition.version,
                     int(enabled),
-                    definition.model_dump_json(exclude={"agents", "agent_routes"}),
+                    definition.model_dump_json(exclude={"agents"}),
                 ),
             )
             self._replace_agent_assignments(connection, definition)
-            self._register_agent_routes(connection, definition)
         self.reload()
 
+    # 注册版本化的 Agent 定义，供审核类型分配使用。
     def register_agent(self, definition: AuditAgentDefinition, *, enabled: bool = True) -> None:
         """Register an immutable Agent definition for later reuse by review types."""
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             self._get_or_create_agent_pk(connection, definition, enabled=enabled)
 
+    # 用当前审核类型声明的 Agent 集合重建绑定关系。
     @staticmethod
     def _replace_agent_assignments(connection: sqlite3.Connection, definition: ReviewTypeDefinition) -> None:
         connection.execute(
@@ -132,6 +118,7 @@ class ReviewTypeRegistry:
                 (definition.review_type_id, definition.version, agent_pk, position),
             )
 
+    # 复用相同 ID 和版本的定义，或插入新定义并返回主键。
     @staticmethod
     def _get_or_create_agent_pk(
         connection: sqlite3.Connection, definition: AuditAgentDefinition, *, enabled: bool = True
@@ -155,69 +142,7 @@ class ReviewTypeRegistry:
         )
         return int(cursor.lastrowid)
 
-    @staticmethod
-    def _register_agent_routes(
-        connection: sqlite3.Connection, definition: ReviewTypeDefinition
-    ) -> None:
-        agent_pks = {
-            (agent.agent_id, agent.version): ReviewTypeRegistry._get_or_create_agent_pk(
-                connection, agent
-            )
-            for agent in definition.agents
-        }
-        for route in definition.agent_routes:
-            agent_pk = agent_pks.get((route.agent_id, route.agent_version))
-            if agent_pk is None:
-                raise ValueError(
-                    f"Agent route {route.route_id} references an unassigned Agent"
-                )
-            payload = route.model_dump_json(exclude={"is_default"})
-            existing = connection.execute(
-                """
-                SELECT agent_route_pk, definition
-                FROM agent_routes
-                WHERE route_id = ? AND version = ?
-                """,
-                (route.route_id, route.version),
-            ).fetchone()
-            if existing is not None:
-                stored = AgentRouteDefinition.model_validate_json(existing["definition"])
-                if stored.model_copy(update={"is_default": False}) != route.model_copy(
-                    update={"is_default": False}
-                ):
-                    raise ValueError(
-                        f"Agent route {route.route_id}@{route.version} is immutable"
-                    )
-                route_pk = existing["agent_route_pk"]
-            else:
-                cursor = connection.execute(
-                    """
-                    INSERT INTO agent_routes
-                        (route_id, version, agent_definition_pk, enabled, is_default, definition)
-                    VALUES (?, ?, ?, 1, ?, ?)
-                    """,
-                    (
-                        route.route_id,
-                        route.version,
-                        agent_pk,
-                        int(route.is_default),
-                        payload,
-                    ),
-                )
-                route_pk = cursor.lastrowid
-            if route.is_default:
-                connection.execute(
-                    """
-                    UPDATE agent_routes SET is_default = 0
-                    WHERE agent_definition_pk = ? AND agent_route_pk != ?
-                    """,
-                    (agent_pk, route_pk),
-                )
-            connection.execute(
-                "UPDATE agent_routes SET is_default = ? WHERE agent_route_pk = ?",
-                (int(route.is_default), route_pk),
-            )
-
+    # 连接保存审核类型和 Agent 定义的现有数据库。
     def _connect(self) -> sqlite3.Connection:
         connection = connect_existing_database(self.database_path, timeout=5)
         connection.row_factory = sqlite3.Row
